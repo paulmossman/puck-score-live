@@ -135,6 +135,18 @@ if state['celebrate_position'] not in celebrate_positions:
 # The celebrate audio's volume, in percent, to match it to the game audio.
 celebrate_volume_max = 1000
 
+def normalize_mute_on_stop_delay(value, default=0.0):
+    # Seconds, which may have decimals, from stopping the clock to muting.
+    try:
+        seconds = float(value)
+    except (TypeError, ValueError):
+        return default
+    if seconds != seconds or seconds in (float('inf'), float('-inf')):
+        return default
+    return max(0.0, seconds)
+
+state['mute_on_stop_delay_sec'] = normalize_mute_on_stop_delay(config.get('mute_on_stop_delay_sec', 0))
+
 def normalize_celebrate_volume(value, default=100):
     try:
         return min(celebrate_volume_max, max(0, int(round(float(value)))))
@@ -1139,6 +1151,55 @@ def sync_mute_state(previous_mute):
         print("FFmpeg not ready; mute state will apply on next FFmpeg start", flush=True)
         return True
 
+# A mute on stop waits mute_on_stop_delay_sec. Each schedule or cancel moves
+# the generation on, so only the latest timer may mute. mute_on_stop_timer is
+# None unless a delayed mute is under way.
+mute_on_stop_generation = 0
+mute_on_stop_timer = None
+
+def mute_on_stop_applies():
+    return (
+        phase_has_duration(state['phase'])
+        and state['clock_mode'] == 'stop_time'
+        and state['mute_on_stop']
+        and not state['clock_running']
+    )
+
+def cancel_mute_on_stop():
+    # Called with state_lock held.
+    global mute_on_stop_generation, mute_on_stop_timer
+    mute_on_stop_generation += 1
+    if mute_on_stop_timer:
+        mute_on_stop_timer.cancel()
+        mute_on_stop_timer = None
+
+def mute_on_stop():
+    # Called with state_lock held, when the clock stops with Mute on Stop on.
+    # Mutes now with no delay; else leaves the audio on until the delay ends.
+    global mute_on_stop_timer
+    cancel_mute_on_stop()
+    delay = state['mute_on_stop_delay_sec']
+    if delay <= 0:
+        state['mute'] = True
+        return
+    mute_on_stop_timer = threading.Timer(delay, finish_mute_on_stop, args=(mute_on_stop_generation,))
+    mute_on_stop_timer.daemon = True
+    mute_on_stop_timer.start()
+
+def finish_mute_on_stop(generation):
+    global mute_on_stop_timer
+    with state_lock:
+        if generation != mute_on_stop_generation:
+            return
+        mute_on_stop_timer = None
+        if not mute_on_stop_applies():
+            return
+        previous_mute = state['mute']
+        state['mute'] = True
+    sync_mute_state(previous_mute)
+    write_overlay_text()
+    socketio.emit('state_updated', current_state_payload())
+
 def tick_game_clock():
     while True:
         time.sleep(1)
@@ -1156,7 +1217,7 @@ def tick_game_clock():
                 if next_phase:
                     apply_phase_defaults(next_phase)
                 elif state['clock_mode'] == 'stop_time' and state['mute_on_stop']:
-                    state['mute'] = True
+                    mute_on_stop()
                 updated_state = current_state_payload()
             else:
                 state['time'] = format_clock(remaining_seconds - 1)
@@ -1168,7 +1229,7 @@ def tick_game_clock():
                     if next_phase:
                         apply_phase_defaults(next_phase)
                     elif state['clock_mode'] == 'stop_time' and state['mute_on_stop']:
-                        state['mute'] = True
+                        mute_on_stop()
                 updated_state = current_state_payload()
             sync_mute_state(previous_mute)
         write_overlay_text()
@@ -2251,6 +2312,7 @@ def apply_overlay_update(data):
             clock_adjustment_seconds = 0
         previous_mute = state['mute']
         previous_time = state['time']
+        previous_clock_running = state['clock_running']
         previous_phase = state['phase']
         phase_changed = 'phase' in data and phase_configuration(data['phase']) is not None and data['phase'] != previous_phase
         previous_left_team = state['left_team']
@@ -2272,6 +2334,8 @@ def apply_overlay_update(data):
             data.pop('celebrate_position')
         if 'celebrate_volume' in data:
             data['celebrate_volume'] = normalize_celebrate_volume(data['celebrate_volume'], state['celebrate_volume'])
+        if 'mute_on_stop_delay_sec' in data:
+            data['mute_on_stop_delay_sec'] = normalize_mute_on_stop_delay(data['mute_on_stop_delay_sec'], state['mute_on_stop_delay_sec'])
         if 'period_summary_side' in data and data['period_summary_side'] not in ('left', 'right'):
             data['period_summary_side'] = None
         if 'period_summary_period' in data:
@@ -2295,12 +2359,31 @@ def apply_overlay_update(data):
             'time' in data and data['time'] != previous_time
         ):
             state['clock_running'] = False
-        if phase_has_duration(state['phase']) and not phase_changed and 'mute_on_stop' in data and state['clock_mode'] == 'stop_time' and state['mute_on_stop'] and not state['clock_running']:
+        # The UI posts mute_on_stop with every update. While stopped, that keeps
+        # the audio muted, except during a delayed mute; and a Stop is handled
+        # below.
+        if (
+            phase_has_duration(state['phase']) and not phase_changed and 'mute_on_stop' in data
+            and 'clock_running' not in data and mute_on_stop_timer is None
+            and state['clock_mode'] == 'stop_time' and state['mute_on_stop'] and not state['clock_running']
+        ):
             state['mute'] = True
         if 'clock_running' in data:
             state['clock_running'] = bool(data['clock_running'])
             if phase_has_duration(state['phase']) and state['clock_mode'] == 'stop_time' and state['mute_on_stop']:
-                state['mute'] = not state['clock_running']
+                if state['clock_running']:
+                    cancel_mute_on_stop()
+                    state['mute'] = False
+                elif previous_clock_running:
+                    mute_on_stop()
+                elif mute_on_stop_timer is None:
+                    # Already stopped: a repeat Stop mutes, but doesn't restart
+                    # a delay that's under way.
+                    state['mute'] = True
+        # A delayed mute only waits while the clock stays stopped with Mute on
+        # Stop on; also an explicit mute or un-mute replaces it.
+        if 'mute' in data or phase_changed or not mute_on_stop_applies():
+            cancel_mute_on_stop()
         updated_state = current_state_payload()
     print("Updating overlay with data:", data, flush=True)
     if updated_state['mute'] != previous_mute:

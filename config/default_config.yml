@@ -12,6 +12,9 @@ scoresheet_url: ''
 goal_auto_show: true
 goal_overlay_seconds: 10
 
+# Seconds (decimals allowed) from stopping the clock to muting, with Mute on Stop.
+mute_on_stop_delay_sec: 0
+
 # The game's two teams. overlay_position and scoresheet only need to be set
 # for one team: the other team gets the other one.
 teams:

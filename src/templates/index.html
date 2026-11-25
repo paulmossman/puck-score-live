@@ -1225,6 +1225,17 @@
             flex: 1 1 auto;
         }
 
+        .mute-delay {
+            display: flex;
+            align-items: center;
+            gap: 6px;
+            font-weight: 600;
+        }
+
+        .mute-delay input {
+            width: 5em;
+        }
+
         .mute-button {
             padding: 10px 12px;
             font-size: 0.9rem;
@@ -1465,6 +1476,10 @@
                             <label class="option-main" for="mute-on-stop">
                                 <input type="checkbox" id="mute-on-stop" checked>
                                 <span>Mute on Stop</span>
+                            </label>
+                            <label class="mute-delay" for="mute-on-stop-delay" title="Seconds from stopping the clock to muting">
+                                Delay
+                                <input type="number" id="mute-on-stop-delay" min="0" step="1" value="0" inputmode="decimal">
                             </label>
                             <button type="button" id="mute-toggle-button" class="mute-button is-hidden">Un-mute</button>
                         </div>

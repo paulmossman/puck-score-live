@@ -1028,6 +1028,8 @@ function renderState(state) {
     const isUntimedPhase = !state.phase_has_duration;
 
     muteOnStop.checked = Boolean(state.mute_on_stop);
+    syncInputValue('mute-on-stop-delay', state.mute_on_stop_delay_sec ?? 0);
+    document.querySelector('.mute-delay').classList.toggle('is-hidden', !state.mute_on_stop);
     document.querySelectorAll('.game-time-button').forEach((button) => {
         button.textContent = state.time || '--:--';
     });
@@ -1958,6 +1960,14 @@ document.querySelectorAll('.goal-auto-show').forEach((autoShow) => {
 });
 document.getElementById('celebrate-position').addEventListener('change', (event) => {
     postState({ celebrate_position: event.target.value });
+});
+document.getElementById('mute-on-stop-delay').addEventListener('change', (event) => {
+    const seconds = Number(event.target.value);
+    if (event.target.value.trim() === '' || !Number.isFinite(seconds) || seconds < 0) {
+        event.target.value = latestState?.mute_on_stop_delay_sec ?? 0;
+        return;
+    }
+    postState({ mute_on_stop_delay_sec: seconds });
 });
 document.getElementById('celebrate-volume').addEventListener('change', (event) => {
     if (event.target.value.trim() === '') {
