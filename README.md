@@ -2,7 +2,7 @@
 
 A free (open-source) platform for layering hockey game score, time, penalties, etc onto an RTMP livestream to YouTube.
 
-Fairly stable, but a steep learing curve. It should work on macOS, and maybe even Linux. But there's a bash script, which won't work seamlessly on Windows.
+Fairly stable, but a steep learing curve. It runs on macOS (Homebrew), and maybe even Linux. But there's a bash script, which won't work seamlessly on Windows.
 
 ## Demo (old)
 
@@ -13,13 +13,16 @@ Actual 2026-27 season livestreams using this platform are on [this channel](http
 ## Prerequisites
 
 1. [Crystal Ops (crops)](https://github.com/nickthecook/crops), which uses [`ops.yml`](./ops.yml).
-2. [Docker Desktop](https://docs.docker.com/desktop/)
+2. [Homebrew](https://brew.sh/)
 
 ## Setup
 
-1. Run `ops start` (or `./bin/start_with_lan_ips.sh`.)
-2. Open http://localhost:5001 for control interface.
-3. Configure PRISM Live Studio to stream to `rtmp://<Docker-Host>:1935`, and any non-blank stream key (e.g. `psl`).
+1. Run `ops up` once, to install MediaMTX, FFmpeg (`ffmpeg-full`, because Homebrew's plain `ffmpeg` has no `drawtext` filter for the overlay), the DejaVu font, and the Python packages (in `.venv`).
+2. Run `ops start [config-file]`. It starts MediaMTX and the app in the background, where they keep running after the terminal closes. `ops logs` follows their logs (`data/app.log`, `data/mediamtx.log`), `ops status` shows whether they're running, `ops stop` stops them, and `ops restart [config-file]` restarts them (with the last config file, if none is given). Each of these runs `src/launcher.py`, so without `ops` (e.g. on Windows) the same works as `python src/launcher.py start`, and so on, using the `.venv`'s Python.
+3. Open http://localhost:5001 for control interface.
+4. Configure PRISM Live Studio to stream to `rtmp://<Host>:1935` ( where `<Host>` is the computer running the app), and any non-blank stream key (e.g. `psl`).
+
+For development (commands, tests) see [docs/QuickStart.md](docs/QuickStart.md), and for how the app runs, [docs/Design.md](docs/Design.md).
 
 ## YouTube Studio Flow - (stale?)
 
@@ -75,8 +78,7 @@ Use these steps only if you want to try the optional `Create New Stream` flow in
    - https://www.googleapis.com/auth/youtube
    - https://www.googleapis.com/auth/youtube.force-ssl
 1. Under `Audience` → Test users → + Add users, add yourself.
-19. Restart the app:
-    - `docker compose up --build -d`
+19. Restart the app: `ops restart`.
 20. Open `http://localhost:5001` and try `Create New Stream` again.
 
 ### Notes
@@ -92,8 +94,8 @@ Create New Stream - each time
 - A broadcast made by `Create New Stream` goes live when the stream arrives, but doesn't end when the stream stops, so the phone can reconnect or the app restart without ending it. End it with the `Stop Stream Page` link (`/youtube-stop`).
 - The callback URL must match exactly: `http://localhost:5001/api/youtube/oauth/callback`
 - If Google shows `redirect_uri_mismatch`, the redirect URI in Google Cloud does not exactly match the one above.
-- The app stores the resulting OAuth token locally in the container at `/tmp/youtube-oauth-token.json` so you do not need to sign in again until the container is recreated.
-- If `config/config.yml` is mounted read-only, OAuth-created YouTube streams still work for the current container session, but the created stream key will not be written back into that file.
+- The app stores the resulting OAuth token in `data/youtube-oauth-token.json`, so you do not need to sign in again after a restart.
+- If `config/` isn't writable, OAuth-created YouTube streams still work until the app restarts, but the created stream key will not be written back into `config/config.yml`.
 
 ## Quick Checklist
 
@@ -171,9 +173,9 @@ YouTube's recommendations: https://support.google.com/youtube/answer/2853702 (se
 
 ### Direct previews
 
-Open a local preview of the overlaid stream at `http://<Docker-Host>:8889/internal/puck-score-livestream/preview/?muted=no` for lower-latency WebRTC playback with audio. This requires UDP port `8189` to be reachable, and also the app to be configured with the IP(s) at which it's reachable (via `MTX_WEBRTCADDITIONALHOSTS` env var.).
+Open a local preview of the overlaid stream at `http://localhost:8889/internal/puck-score-livestream/preview/?muted=no` for lower-latency WebRTC playback with audio. This requires UDP port `8189` to be reachable, and also the app to be configured with the IP(s) at which it's reachable (via `MTX_WEBRTCADDITIONALHOSTS` env var.).
 
-Or `http://<Docker-Host>:8888/internal/puck-score-livestream/preview_hls/index.m3u8` for HLS playback. This mirrors what is sent to YouTube, including the delay.
+Or `http://localhost:8888/internal/puck-score-livestream/preview_hls/index.m3u8` for HLS playback. This mirrors what is sent to YouTube, including the delay.
 
 ## License
 

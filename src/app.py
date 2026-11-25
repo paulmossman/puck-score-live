@@ -9,7 +9,6 @@ import time
 import tempfile
 import uuid
 from datetime import datetime, timezone
-from zoneinfo import ZoneInfo
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -28,10 +27,15 @@ from scoresheets import GoalOverrides, GameNotStarted, GoalChangeKind, ManualGoa
 from goal_captions import Teams
 from upload_speed_test import AlreadyRunning, UnknownServer, UploadSpeedTest
 
+# config/ and data/ are in the repository, beside src/.
+repo_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+config_dir = os.path.join(repo_dir, 'config')
+app_data_dir = os.path.join(repo_dir, 'data')
+
 # Load config
 config_filename = os.getenv('APP_CONFIG_FILE') or 'config.yml'
-config_path = os.path.join('/app/config', config_filename)
-default_config_path = '/app/config/default_config.yml'
+config_path = os.path.join(config_dir, config_filename)
+default_config_path = os.path.join(config_dir, 'default_config.yml')
 load_config_path = config_path if os.path.exists(config_path) else default_config_path
 if os.path.exists(load_config_path):
     with open(load_config_path, encoding='utf-8') as f:
@@ -215,7 +219,9 @@ incoming_video_resolution = None
 incoming_video_frame_rate = None
 default_video_resolution = '1280x720'
 overlay_preview_background = '0x1b262d'
-mediamtx_api_url = config.get('mediamtx_api_url', 'http://mediamtx:9997/v3/paths/list')
+# MediaMTX runs on the same machine as the app.
+mediamtx_host = 'localhost'
+mediamtx_api_url = config.get('mediamtx_api_url', f'http://{mediamtx_host}:9997/v3/paths/list')
 last_stream_ready_state = None
 # The MediaMTX path the incoming stream is published to, found by
 # find_incoming_stream_path(); None when nothing is publishing.
@@ -223,7 +229,7 @@ incoming_stream_path = None
 audio_control_target = 'volume@audio_gain'
 # A goal for a team with Celebrate on plays this file into the program audio.
 # It's looked for at each goal, so it can be added or changed at any time.
-celebrate_audio_path = '/app/config/celebrate.m4a'
+celebrate_audio_path = os.path.join(config_dir, 'celebrate.m4a')
 # FFmpeg can't open a new source while running, so its audio graph always reads
 # this buffer, and each goal decodes the file into it.
 celebrate_audio_buffer_path = '/tmp/celebrate-audio.wav'
@@ -254,12 +260,11 @@ google_oauth_scopes = [
     'https://www.googleapis.com/auth/youtube.force-ssl',
 ]
 google_oauth_state_key = 'youtube_oauth_state'
-app_data_dir = '/app/data'
 google_token_path = os.path.join(app_data_dir, 'youtube-oauth-token.json')
 runtime_youtube_destination_path = os.path.join(app_data_dir, 'youtube-active-destination.json')
 google_client_secret_paths = [
-    '/app/config/google_oauth_client_secret.json',
-    '/app/config/client_secret.json',
+    os.path.join(config_dir, 'google_oauth_client_secret.json'),
+    os.path.join(config_dir, 'client_secret.json'),
 ]
 runtime_youtube_destination = {
     'broadcast_id': None,
@@ -293,24 +298,18 @@ def parse_youtube_max_bitrate_kbps(value):
     return kbps if kbps > 0 else None
 
 # docs/bitrate-table.md is the one copy of the minimum and recommended
-# bitrate for each resolution; the output limits dialog shows it. The
-# Dockerfile copies it to docs/ beside app.py; run from the repo, it's one
-# directory up.
-bitrate_guide_file = os.path.join('docs', 'bitrate-table.md')
+# bitrate for each resolution; the output limits dialog shows it.
+bitrate_guide_file = os.path.join(repo_dir, 'docs', 'bitrate-table.md')
 bitrate_guide_row = re.compile(r'^\s*\|\s*`([0-9]+p)`\s*\|\s*`([^`]+)`\s*\|\s*`([^`]+)`\s*\|\s*$')
 
 def load_bitrate_guide():
     # [{'resolution': '720p', 'recommended': 8000, 'minimum': 3000}] in kbps,
     # in the file's order, or [] if the file can't be read.
-    here = os.path.dirname(os.path.abspath(__file__))
-    for path in (os.path.join(here, bitrate_guide_file), os.path.join(here, '..', bitrate_guide_file)):
-        try:
-            with open(path, encoding='utf-8') as guide_file:
-                lines = guide_file.read().splitlines()
-            break
-        except OSError:
-            continue
-    else:
+    path = bitrate_guide_file
+    try:
+        with open(path, encoding='utf-8') as guide_file:
+            lines = guide_file.read().splitlines()
+    except OSError:
         print(f"{bitrate_guide_file} not found; the output limits dialog has no bitrate guide", flush=True)
         return []
     guide = []
@@ -357,8 +356,25 @@ youtube_stream_resolution = 'variable'
 youtube_stream_frame_rate = 'variable'
 inactive_youtube_broadcast_statuses = {'complete', 'deleted'}
 deletable_youtube_broadcast_statuses = {'created', 'ready'}
-primary_font_path = '/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf'
-regular_font_path = '/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf'
+# DejaVu: on macOS from Homebrew's font-dejavu cask (ops up), on Linux from
+# the distribution's package.
+font_directories = (
+    os.path.expanduser('~/Library/Fonts'),
+    '/Library/Fonts',
+    '/usr/share/fonts/truetype/dejavu',
+    '/usr/share/fonts/TTF',
+)
+
+def find_font(file_name):
+    for directory in font_directories:
+        path = os.path.join(directory, file_name)
+        if os.path.exists(path):
+            return path
+    print(f"Font {file_name} not found in {', '.join(font_directories)}; run ops up", flush=True)
+    return os.path.join(font_directories[0], file_name)
+
+primary_font_path = find_font('DejaVuSans-Bold.ttf')
+regular_font_path = find_font('DejaVuSans.ttf')
 overlay_left_text_path = '/tmp/overlay-left.txt'
 overlay_right_text_path = '/tmp/overlay-right.txt'
 overlay_phase_text_path = '/tmp/overlay-phase.txt'
@@ -1237,7 +1253,7 @@ def tick_game_clock():
 
 def current_input_url():
     # None when nothing is publishing.
-    return f'rtmp://mediamtx/{incoming_stream_path}' if incoming_stream_path else None
+    return f'rtmp://{mediamtx_host}/{incoming_stream_path}' if incoming_stream_path else None
 
 def build_rtmp_url(base_url, stream_key):
     if not stream_key:
@@ -1249,12 +1265,12 @@ def build_rtmp_url(base_url, stream_key):
 def current_program_output_url():
     # The overlaid program feed: what the relay sends to YouTube, also served
     # as the HLS preview. preview_* and output_* are older names for the keys.
-    output_base = config.get('program_output_url') or config.get('preview_output_url') or config.get('output_url') or 'rtmp://mediamtx/internal/puck-score-livestream/'
+    output_base = config.get('program_output_url') or config.get('preview_output_url') or config.get('output_url') or f'rtmp://{mediamtx_host}/internal/puck-score-livestream/'
     output_key = config.get('program_stream_key') or config.get('preview_stream_key') or config.get('output_stream_key') or 'preview_hls'
     return build_rtmp_url(output_base, output_key)
 
 def current_webrtc_preview_output_url():
-    output_base = config.get('webrtc_preview_output_url') or 'rtsp://mediamtx:8554/internal/puck-score-livestream/'
+    output_base = config.get('webrtc_preview_output_url') or f'rtsp://{mediamtx_host}:8554/internal/puck-score-livestream/'
     output_key = config.get('webrtc_preview_stream_key') or 'preview'
     return build_rtmp_url(output_base, output_key)
 
@@ -1310,8 +1326,7 @@ def youtube_title_for_today(left_team=None, right_team=None):
     # A team in the config with a full_name gets it in the title.
     left_team = goal_teams.full_name(left_team)
     right_team = goal_teams.full_name(right_team)
-    title_timezone = ZoneInfo(os.getenv('TZ'))
-    return f"{left_team} vs {right_team} - {datetime.now(title_timezone).date().isoformat()}"
+    return f"{left_team} vs {right_team} - {datetime.now().date().isoformat()}"
 
 def youtube_status_snapshot():
     active_destination = (
@@ -1881,7 +1896,7 @@ def render_overlay_preview_jpeg():
 def mediamtx_output_path(output_url):
     # The MediaMTX path FFmpeg publishes output_url to, or None if it isn't
     # published to MediaMTX (a custom program_output_url).
-    return stream_path_from_url(output_url) if output_url.startswith('rtmp://mediamtx/') else None
+    return stream_path_from_url(output_url) if output_url.startswith(f'rtmp://{mediamtx_host}/') else None
 
 def wait_for_ffmpeg_output(process, output_url, previous_source_id, timeout_seconds=10):
     # Returns once this FFmpeg is publishing to output_url in MediaMTX, so
@@ -2907,4 +2922,5 @@ if __name__ == '__main__':
     threading.Thread(target=monitor_input_audio, daemon=True).start()
     if scoresheet_source():
         threading.Thread(target=monitor_scoresheet, daemon=True).start()
-    socketio.run(app, host='0.0.0.0', port=5000, allow_unsafe_werkzeug=True)
+    # Not 5000: macOS's AirPlay Receiver listens there.
+    socketio.run(app, host='0.0.0.0', port=5001, allow_unsafe_werkzeug=True)

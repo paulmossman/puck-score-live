@@ -1,6 +1,8 @@
 api: yes
 apiAddress: :9997
 webrtcLocalTCPAddress: :8189
+# Unused; it would otherwise write a certificate (auto.crt/auto.key) here.
+moq: no
 authInternalUsers:
   - user: any
     pass:

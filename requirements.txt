@@ -1,10 +1,9 @@
 Flask==2.3.3
 Flask-SocketIO==5.3.6
-ffmpeg-python==0.2.0
-python-socketio[eventlet]==5.8.0
-pyzmq==25.1.1
+python-socketio==5.8.0
 google-api-python-client==2.169.0
 google-auth-oauthlib==1.2.2
-Pillow==11.2.1
+Pillow==12.3.0
 PyYAML==6.0.2
 speedtest-cli==2.1.3
+psutil==7.2.2

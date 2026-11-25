@@ -18,7 +18,7 @@ class MockGameTests(unittest.TestCase):
 
     def test_is_mock_game(self):
         self.assertTrue(is_mock_game('config/mock-game.yml'))
-        self.assertTrue(is_mock_game('/app/config/mock-game.YAML'))
+        self.assertTrue(is_mock_game('config/mock-game.YAML'))
         self.assertFalse(is_mock_game('https://gamesheetstats.com/seasons/1/games/12345'))
         self.assertFalse(is_mock_game('https://example.com/game.yml'))
 

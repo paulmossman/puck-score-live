@@ -1,32 +1,29 @@
 dependencies:
   brew:
-    - iproute2mac # iproute/iproute2 on Linux.
-    - ffmpeg
+    - ffmpeg-full # Keg-only; src/launcher.py finds it. Plain ffmpeg has no drawtext.
+    - mediamtx
+  cask:
+    - font-dejavu # The overlay's font.
   custom:
     # Homebrew's Python refuses pip installs (PEP 668), so use a venv.
     - python3 -m venv .venv
-  pip:
-    - pyyaml
-    - speedtest-cli==2.1.3 # Same version as requirements.txt.
-    # - requests
-    # - google-cloud-firestore
-    # - google-api-python-client
+    - .venv/bin/python3 -m pip install -r requirements.txt
 
-options:
-  pip:
-    command: .venv/bin/python3 -m pip
-
+# The actions that run the app are in src/launcher.py, so they work the same
+# without ops (and on Windows): python src/launcher.py <action>.
 actions:
   start:
-    command: |-
-      chmod +x ./bin/start_with_env_vars.sh
-      ./bin/start_with_env_vars.sh
+    command: .venv/bin/python3 src/launcher.py start
   stop:
-    command: docker compose down
+    command: .venv/bin/python3 src/launcher.py stop
   restart:
-    command: ops stop && ops start
+    command: .venv/bin/python3 src/launcher.py restart
+  status:
+    command: .venv/bin/python3 src/launcher.py status
+  logs:
+    command: .venv/bin/python3 src/launcher.py logs
   ip-list:
-    command: ip -o -4 addr show up ; printf "%s" "(Default)" ; route -n get 8.8.8.8 | grep interface
+    command: .venv/bin/python3 src/launcher.py ips
     aliases:
       - ips
   test:
@@ -34,6 +31,4 @@ actions:
   scoresheet:
     command: .venv/bin/python3 -m src.scoresheets
   sample-stream:
-    command: |-
-      chmod +x ./bin/sample_stream.sh
-      ./bin/sample_stream.sh
+    command: .venv/bin/python3 src/launcher.py sample-stream
