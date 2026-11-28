@@ -174,3 +174,11 @@ YouTube's recommendations: https://support.google.com/youtube/answer/2853702 (se
 Open a local preview of the overlaid stream at `http://<Docker-Host>:8889/internal/puck-score-livestream/preview/?muted=no` for lower-latency WebRTC playback with audio. This requires UDP port `8189` to be reachable, and also the app to be configured with the IP(s) at which it's reachable (via `MTX_WEBRTCADDITIONALHOSTS` env var.).
 
 Or `http://<Docker-Host>:8888/internal/puck-score-livestream/preview_hls/index.m3u8` for HLS playback. This mirrors what is sent to YouTube, including the delay.
+
+## License
+
+Versions before `v2.0.0` are available under the MIT License, as stated in the license file in those versions.
+
+Version `v2.0.0` and later are licensed under the GNU Affero General Public License v3.0 (AGPL-3.0). See [LICENSE](./LICENSE).
+
+Copyright (C) 2026 Paul Mossman.
