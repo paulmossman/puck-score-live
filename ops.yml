@@ -8,6 +8,7 @@ dependencies:
     # Homebrew's Python refuses pip installs (PEP 668), so use a venv.
     - python3 -m venv .venv
     - .venv/bin/python3 -m pip install -r requirements.txt
+    - .venv/bin/python3 -m pip install -r src/autozoom/requirements.txt # Auto-zoom (not yet wired into the app).
 
 # The actions that run the app are in src/launcher.py, so they work the same
 # without ops (and on Windows): python src/launcher.py <action>.
