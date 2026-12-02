@@ -153,6 +153,8 @@ Open a local preview of the overlaid stream at `http://localhost:8889/internal/p
 
 Or `http://localhost:8888/internal/puck-score-livestream/preview_hls/index.m3u8` for HLS playback. This mirrors what is sent to YouTube, including the delay.
 
+The HLS preview doesn't play in VS Code's built-in browser (Simple Browser); this applies to the control interface's HLS preview too. Use a regular web browser, or the WebRTC preview.
+
 ## License
 
 Versions before `v2.0.0` are available under the MIT License, as stated in the license file in those versions.
