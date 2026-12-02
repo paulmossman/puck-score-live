@@ -254,7 +254,6 @@ celebrate_generation = 0
 state_lock = threading.Lock()
 incoming_audio_monitor_interval_seconds = float(config.get('incoming_audio_monitor_interval_seconds', 15.0))
 volume_pattern = re.compile(r'max_volume:\s*(-?\d+(?:\.\d+)?)\s*dB')
-config_lock = threading.Lock()
 google_oauth_scopes = [
     'https://www.googleapis.com/auth/youtube',
     'https://www.googleapis.com/auth/youtube.force-ssl',
@@ -1275,22 +1274,15 @@ def current_webrtc_preview_output_url():
     return build_rtmp_url(output_base, output_key)
 
 def current_upstream_output_url():
-    if runtime_youtube_destination.get('broadcast_id'):
-        if runtime_youtube_destination.get('broadcast_status') in inactive_youtube_broadcast_statuses:
-            return ''
-        output_base = runtime_youtube_destination['ingestion_address'] or config.get('youtube_output_url') or ''
-        output_key = runtime_youtube_destination['stream_key'] or ''
-    else:
-        output_base = config.get('youtube_output_url') or ''
-        output_key = os.getenv('YOUTUBE_STREAM_KEY') or config.get('youtube_stream_key') or ''
+    # Only a broadcast made with Create New Stream is relayed to YouTube.
+    if not runtime_youtube_destination.get('broadcast_id'):
+        return ''
+    if runtime_youtube_destination.get('broadcast_status') in inactive_youtube_broadcast_statuses:
+        return ''
+    output_base = runtime_youtube_destination.get('ingestion_address') or ''
     if not output_base:
         return ''
-    return build_rtmp_url(output_base, output_key)
-
-def save_config():
-    with config_lock:
-        with open(config_path, 'w', encoding='utf-8') as f:
-            yaml.safe_dump(config, f, sort_keys=False)
+    return build_rtmp_url(output_base, runtime_youtube_destination.get('stream_key') or '')
 
 def save_runtime_youtube_destination():
     ensure_app_data_dir()
@@ -1315,9 +1307,6 @@ def load_runtime_youtube_destination():
     for key in runtime_youtube_destination:
         runtime_youtube_destination[key] = payload.get(key)
 
-def config_is_writable():
-    return os.access(os.path.dirname(config_path), os.W_OK)
-
 def youtube_title_for_today(left_team=None, right_team=None):
     if left_team is None or right_team is None:
         with state_lock:
@@ -1341,7 +1330,6 @@ def youtube_status_snapshot():
         'channel_choices': [],
         'active_destination': active_destination,
         'can_stop': bool(runtime_youtube_destination.get('broadcast_id') and runtime_youtube_destination.get('broadcast_status') not in inactive_youtube_broadcast_statuses),
-        'configured_stream_key': bool(os.getenv('YOUTUBE_STREAM_KEY') or config.get('youtube_stream_key')),
     }
 
 def active_youtube_broadcast_runtime_status(service):
@@ -1545,16 +1533,12 @@ def create_youtube_broadcast_for_channel(channel_id, left_team=None, right_team=
         'channel_title': selected_channel['title'],
         'stream_id': stream_response.get('id'),
         'stream_key': ingestion_info.get('streamName'),
-        'ingestion_address': ingestion_info.get('ingestionAddress') or config.get('youtube_output_url'),
+        'ingestion_address': ingestion_info.get('ingestionAddress'),
     })
 
     if runtime_youtube_destination['stream_key']:
+        # Saved to data/, not config.yml: rewriting config.yml would drop its comments.
         save_runtime_youtube_destination()
-        if config_is_writable():
-            config['youtube_stream_key'] = runtime_youtube_destination['stream_key']
-            if runtime_youtube_destination['ingestion_address']:
-                config['youtube_output_url'] = runtime_youtube_destination['ingestion_address']
-            save_config()
         restart_relay_ffmpeg()
 
     return {

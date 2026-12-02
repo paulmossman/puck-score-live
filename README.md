@@ -24,33 +24,7 @@ Actual 2026-27 season livestreams using this platform are on [this channel](http
 
 For development (commands, tests) see [docs/QuickStart.md](docs/QuickStart.md), and for how the app runs, [docs/Design.md](docs/Design.md).
 
-## YouTube Studio Flow - (stale?)
-
-Use this when you want the app to publish to YouTube with the configured stream key.
-
-1. Open [YouTube Studio](https://studio.youtube.com/).
-2. Click `Create`, then `Go live`.
-3. If YouTube asks whether you want to stream right now or schedule for later, choose the option that gets you into Live Control Room for a stream.
-4. In Live Control Room, confirm the selected stream key is `egl`.
-5. Set the stream title in YouTube Studio. A good format is `<Left Team> vs <Right Team> - YYYY-MM-DD`.
-6. Set the visibility, audience, and any other YouTube options you care about.
-7. Leave that YouTube Live Control Room page open.
-8. Start the incoming stream from PRISM to this app.
-9. Check the local preview at `http://localhost:5001` or `http://localhost:8889/internal/puck-score-livestream/preview/?muted=no`.
-10. Wait for YouTube Studio to show that it is receiving the stream.
-11. In YouTube Studio, click `Go live` when you are ready for the broadcast to be public.
-
-This manual flow does not require a Google login inside the app. PRISM can publish to any RTMP path (see Setup).
-
-## Optional Google Login Flow - preferred
-
-The Web UI's `Create New Stream` feature is separate from the manual YouTube Studio flow above.
-
-It only works if you explicitly configure Google OAuth for this app. Without that configuration, the app should stay in manual YouTube Studio mode and you should ignore `Create New Stream`.
-
 ### Google Cloud Setup
-
-Use these steps only if you want to try the optional `Create New Stream` flow in the Web UI.
 
 1. Go to [Google Cloud Console](https://console.cloud.google.com/).
 2. Create a new Google Cloud project, or select an existing one that you want to use for this app.
@@ -81,6 +55,10 @@ Use these steps only if you want to try the optional `Create New Stream` flow in
 19. Restart the app: `ops restart`.
 20. Open `http://localhost:5001` and try `Create New Stream` again.
 
+## Google Login Flow
+
+The Web UI's `Create New Stream` button creates the YouTube broadcast and relays the stream to it. It's the only way the app publishes to YouTube, and it needs Google OAuth set up once (below).
+
 ### Notes
 
 Create New Stream - each time
@@ -95,14 +73,12 @@ Create New Stream - each time
 - The callback URL must match exactly: `http://localhost:5001/api/youtube/oauth/callback`
 - If Google shows `redirect_uri_mismatch`, the redirect URI in Google Cloud does not exactly match the one above.
 - The app stores the resulting OAuth token in `data/youtube-oauth-token.json`, so you do not need to sign in again after a restart.
-- If `config/` isn't writable, OAuth-created YouTube streams still work until the app restarts, but the created stream key will not be written back into `config/config.yml`.
+- The created broadcast's stream key and ingest URL are stored in `data/youtube-active-destination.json`. The app never writes to `config/config.yml`.
 
 ## Quick Checklist
 
-Before clicking `Go live` in YouTube Studio, verify:
+Before clicking `Create New Stream`, verify:
 
-- YouTube Studio is open to the correct live session.
-- The stream key in YouTube Studio matches `youtube_stream_key`.
 - The local preview has video and audio.
 - The scoreboard text looks right.
 - The app is un-muted if you want program audio on the stream.
@@ -121,13 +97,13 @@ Before clicking `Go live` in YouTube Studio, verify:
 
 The application uses MediaMTX to receive the RTMP stream from PRISM, and ffmpeg reads that stream, adds text overlays, and publishes both an AAC RTMP/HLS program feed and an Opus RTSP WebRTC preview feed.
 
-Use `program_output_url` / `program_stream_key` for the local RTMP/HLS program feed (the feed that is relayed to YouTube), `webrtc_preview_output_url` / `webrtc_preview_stream_key` for the low-latency WebRTC preview target, and `youtube_output_url` / `youtube_stream_key` for the upstream RTMP destination.
+Use `program_output_url` / `program_stream_key` for the local RTMP/HLS program feed (the feed that is relayed to YouTube), `webrtc_preview_output_url` / `webrtc_preview_stream_key` for the low-latency WebRTC preview target. The upstream YouTube destination comes from `Create New Stream`.
 
-If you use the optional Web UI `Create New Stream` flow, you can also set `youtube_privacy_status` in `config/config.yml` to control the visibility of newly created YouTube broadcasts. Supported values are `public`, `unlisted`, and `private`. If you do not set it, the app currently defaults to `public`. This setting does not affect the manual YouTube Studio flow, since visibility is chosen directly in YouTube Studio there.
+Set `youtube_privacy_status` in `config/config.yml` to control the visibility of broadcasts made with `Create New Stream`. Supported values are `public`, `unlisted`, and `private`. If you do not set it, the app defaults to `public`.
 
 ## Configuration File
 
-- `scoresheet_url`: the game's online scoresheet. For now that's a game page on gamesheetstats.com, e.g. `https://gamesheetstats.com/seasons/15453/games/3117894`. It's shown in a Scoresheet panel under the video preview (with GameSheet's navigation and links hidden), and used as the description of YouTube broadcasts made with the Web UI `Create New Stream` flow. Empty by default, which hides the panel and leaves the description empty.
+- `scoresheet_url`: the game's online scoresheet. For now that's a game page on gamesheetstats.com, e.g. `https://gamesheetstats.com/seasons/15453/games/3117894`. It's shown in a Scoresheet panel under the video preview (with GameSheet's navigation and links hidden), and used as the description of YouTube broadcasts made with `Create New Stream`. Empty by default, which hides the panel and leaves the description empty.
 
   Each team with Celebrate on gets a Scoring section in its team panel listing its goals (click the Scoring heading to collapse it to just the heading and goal count, remembered by the browser), where a Show/Hide button shows or hides a goal's caption, e.g. `Testers Goal: MacTestface (Fakerson) PP`. While the scorekeeper is still entering a goal, its assists end in `...`; `unassisted` is only shown once it has settled (no changes for 10 seconds). For 15 seconds after a new goal appears, or after a press on a score's `+` button, the scoresheet is checked every second instead of every 5 seconds. For testing without a live game, `scoresheet_url` can instead be a mock game file in the config directory, e.g. `mock-game.yml` (format in `src/scoresheets/mock.py`); the panel then has no web page, and the YouTube description is left empty. `ops scoresheet <url or file>` prints a game's goals as they change, without the app.
 

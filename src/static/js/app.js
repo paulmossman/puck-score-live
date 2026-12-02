@@ -568,7 +568,7 @@ async function loadYouTubeStatus(recordHealthSample = false) {
 
     if (!oauthConfigured) {
         setCreateStreamAvailability(false, 'Create New Stream Unavailable');
-        setYoutubeStatus('Manual YouTube Studio mode', 'This app can publish with a reusable stream key, but browser-created YouTube streams are disabled until Google OAuth is configured.');
+        setYoutubeStatus('YouTube not set up', 'Create New Stream needs Google OAuth configured. See the README.');
         setYouTubeLiveMeta('');
         setYouTubeStreamHealth('');
         renderYouTubeChannels([]);
