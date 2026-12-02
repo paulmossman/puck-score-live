@@ -26,7 +26,7 @@ It then creates `.venv` and installs `requirements.txt` into it. Run it again af
 | `ops stop` | Stops the app (and its FFmpeg processes) and MediaMTX. |
 | `ops restart [config-file]` | Stop, then start. Without `config-file`, uses the last start's. |
 | `ops status` | Whether each is running. |
-| `ops logs` | Follows `data/app.log` and `data/mediamtx.log`. Ctrl-C stops following, not the app. |
+| `ops logs` | Follows `app.log` and `mediamtx.log` in the current run's data directory (`data/<YYYY-MM-DD>-<config file name>/`), or the latest run's when nothing is running. Ctrl-C stops following, not the app. |
 | `ops ips` | The laptop's IPv4 addresses; `(default)` marks the one used for the internet. |
 | `ops sample-stream <video>` | Loops an H.264 video file in as the phone's stream, for testing without a phone. |
 

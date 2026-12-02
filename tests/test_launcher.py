@@ -101,6 +101,43 @@ class PidFileTests(unittest.TestCase):
         self.assertIsNone(launcher.running_process(self.service))
 
 
+class CurrentLogFileTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.data_dir = directory.name
+        patcher = mock.patch.object(launcher, 'data_dir', self.data_dir)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.service = launcher.Service('test', lambda programs: [])
+
+    def write_log(self, run, modified):
+        os.makedirs(os.path.join(self.data_dir, run), exist_ok=True)
+        path = os.path.join(self.data_dir, run, 'test.log')
+        open(path, 'w').close()
+        os.utime(path, (modified, modified))
+        return path
+
+    def test_the_log_recorded_in_the_pid_file(self):
+        self.write_log('2026-01-02-config', 2000)
+        launcher.write_pid_file(self.service, psutil.Process(), {'log_file': '/somewhere/test.log'})
+
+        self.assertEqual(self.service.current_log_file(), '/somewhere/test.log')
+
+    def test_otherwise_the_latest_runs_log(self):
+        self.write_log('2026-01-01-config', 1000)
+        latest = self.write_log('2026-01-01-other', 2000)
+        self.write_log('2026-01-02-config', 1500)
+        open(os.path.join(self.data_dir, 'test.pid'), 'w').close()
+
+        self.assertEqual(self.service.current_log_file(), latest)
+
+    def test_no_logs(self):
+        self.assertIsNone(self.service.current_log_file())
+        with mock.patch.object(launcher, 'data_dir', os.path.join(self.data_dir, 'missing')):
+            self.assertIsNone(self.service.current_log_file())
+
+
 class StopTests(unittest.TestCase):
     def test_stops_a_process_and_its_children(self):
         # A parent that starts a child and then waits, like the app and its FFmpeg.

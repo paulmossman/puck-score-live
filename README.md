@@ -18,7 +18,7 @@ Actual 2026-27 season livestreams using this platform are on [this channel](http
 ## Setup
 
 1. Run `ops up` once, to install MediaMTX, FFmpeg (`ffmpeg-full`, because Homebrew's plain `ffmpeg` has no `drawtext` filter for the overlay), the DejaVu font, and the Python packages (in `.venv`).
-2. Run `ops start [config-file]`. It starts MediaMTX and the app in the background, where they keep running after the terminal closes. `ops logs` follows their logs (`data/app.log`, `data/mediamtx.log`), `ops status` shows whether they're running, `ops stop` stops them, and `ops restart [config-file]` restarts them (with the last config file, if none is given). Each of these runs `src/launcher.py`, so without `ops` (e.g. on Windows) the same works as `python src/launcher.py start`, and so on, using the `.venv`'s Python.
+2. Run `ops start [config-file]`. It starts MediaMTX and the app in the background, where they keep running after the terminal closes. `ops logs` follows their logs (`app.log` and `mediamtx.log`, in the run's data directory, `data/<YYYY-MM-DD>-<config file name>/`), `ops status` shows whether they're running, `ops stop` stops them, and `ops restart [config-file]` restarts them (with the last config file, if none is given). Each of these runs `src/launcher.py`, so without `ops` (e.g. on Windows) the same works as `python src/launcher.py start`, and so on, using the `.venv`'s Python.
 3. Open http://localhost:5001 for control interface.
 4. Configure PRISM Live Studio to stream to `rtmp://<Host>:1935` ( where `<Host>` is the computer running the app), and any non-blank stream key (e.g. `psl`).
 

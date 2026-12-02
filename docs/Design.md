@@ -24,11 +24,12 @@ Docker was removed because the laptop is always at the rink, so running the app 
     - `MTX_WEBRTCADDITIONALHOSTS`: the IPv4 addresses of the network interfaces that are up, except loopback, found with `psutil`. MediaMTX offers them to WebRTC clients, so a browser on another device can play the preview. The app shows them on the page too.
     - `PATH`: the FFmpeg it found goes first.
     - `APP_CONFIG_FILE`: when a config file is given.
+    - `APP_SESSION_DATA_DIR`: this run's data directory, `data/<YYYY-MM-DD>-<config file name>/`, which it also prints. Without it (`python src/app.py`), the app works out the same name itself.
     - `PYTHONUNBUFFERED`: so the app's log is written as it happens.
   - Starts both detached from the terminal: a new session on POSIX, a detached process group on Windows. Closing the terminal, or pressing Ctrl-C in it, doesn't stop them.
   - Checks after 2 seconds that both are still running, which catches immediate failures such as a port already in use. If one isn't, it shows the end of that one's log and stops the other.
 - **PID files**: `data/app.pid` and `data/mediamtx.pid` are JSON with the PID and the process's start time, so a PID that another program has reused isn't mistaken for ours. The app's also records its config file, which `restart` reuses when it isn't given one.
-- **Logs**: `data/app.log` and `data/mediamtx.log`. Each start appends to them, after a `=== Started <time> ===` line.
+- **Logs**: `app.log` and `mediamtx.log` in the run's data directory, `data/<YYYY-MM-DD>-<config file name>/`, beside its metrics DB. Each start appends to them, after a `=== Started <time> ===` line, so restarting with the same config on the same day adds to the same logs. Each PID file records its log's path, which `ops logs` follows; when nothing is running, it follows the most recently changed logs. The PID files stay in `data/`: `stop`, `status` and `restart` must find them without knowing the config file or the date.
 - **stop**: terminates each process and its descendants (the app's FFmpeg processes don't stop with it), app first. After 10 seconds it kills whatever is left.
 
 `MTX_WEBRTCLOCALTCPADDRESS` isn't set: `mediamtx.yml` sets `webrtcLocalTCPAddress: :8189`. `mediamtx.yml` also turns off MediaMTX's MoQ server, which would otherwise write a certificate (`auto.crt`, `auto.key`) into the repository.

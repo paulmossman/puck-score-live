@@ -11,7 +11,8 @@ Run from the repository root with the venv's Python (ops.yml does this):
     python src/launcher.py sample-stream <video-file>
 
 MediaMTX and the app run in the background, detached from the terminal, each
-with a PID file and a log in data/.
+with a PID file in data/ and a log in the run's data directory
+(data/<YYYY-MM-DD>-<config file name>/).
 """
 
 import argparse
@@ -53,9 +54,18 @@ class Service:
     def pid_file(self):
         return os.path.join(data_dir, f'{self.name}.pid')
 
-    @property
-    def log_file(self):
-        return os.path.join(data_dir, f'{self.name}.log')
+    def log_file_in(self, run_data_dir: str) -> str:
+        return os.path.join(run_data_dir, f'{self.name}.log')
+
+    def current_log_file(self) -> Optional[str]:
+        """The log of the running process, or else of the latest run."""
+        log_file = (read_pid_file(self) or {}).get('log_file')
+        if log_file:
+            return log_file
+        logs = [os.path.join(data_dir, entry, f'{self.name}.log') for entry in os.listdir(data_dir)] \
+            if os.path.isdir(data_dir) else []
+        logs = [log for log in logs if os.path.isfile(log)]
+        return max(logs, key=os.path.getmtime) if logs else None
 
 
 services = (
@@ -186,8 +196,8 @@ def detached_process_options() -> dict:
     return {'start_new_session': True}
 
 
-def start_service(service: Service, programs: Dict[str, str], env: Dict[str, str], extra: Optional[dict] = None):
-    with open(service.log_file, 'a', encoding='utf-8') as log:
+def start_service(service: Service, programs: Dict[str, str], env: Dict[str, str], log_file: str, extra: Optional[dict] = None):
+    with open(log_file, 'a', encoding='utf-8') as log:
         log.write(f"=== Started {time.strftime('%Y-%m-%d %H:%M:%S')} ===\n")
         log.flush()
         popen = subprocess.Popen(
@@ -199,7 +209,8 @@ def start_service(service: Service, programs: Dict[str, str], env: Dict[str, str
             stderr=subprocess.STDOUT,
             **detached_process_options(),
         )
-    write_pid_file(service, psutil.Process(popen.pid), extra)
+    # The log's path is recorded so ops logs can find it.
+    write_pid_file(service, psutil.Process(popen.pid), {'log_file': log_file, **(extra or {})})
 
 
 def stop_process_tree(process: psutil.Process, timeout: float = stop_timeout_seconds) -> bool:
@@ -224,6 +235,13 @@ def stop_process_tree(process: psutil.Process, timeout: float = stop_timeout_sec
     return not alive
 
 
+def session_data_dir(config_file: Optional[str]) -> str:
+    """This run's data directory, data/<YYYY-MM-DD>-<config file name>/.
+    app.py uses the same name when it's run without the launcher."""
+    name = os.path.splitext(os.path.basename(config_file or 'config.yml'))[0]
+    return os.path.join(data_dir, f"{time.strftime('%Y-%m-%d')}-{name}")
+
+
 def start(config_file: Optional[str] = None) -> int:
     for service in services:
         process = running_process(service)
@@ -243,22 +261,29 @@ def start(config_file: Optional[str] = None) -> int:
     config_file = config_file or env.get('APP_CONFIG_FILE') or None
     if config_file:
         env['APP_CONFIG_FILE'] = config_file
+    # Chosen here, so what's printed is what the app uses, and the logs go
+    # in it too.
+    run_data_dir = session_data_dir(config_file)
+    env['APP_SESSION_DATA_DIR'] = run_data_dir
 
-    os.makedirs(data_dir, exist_ok=True)
+    os.makedirs(run_data_dir, exist_ok=True)
     for service in services:
         # restart uses the app's config_file when it isn't given one.
-        start_service(service, programs, env, {'config_file': config_file} if service.name == 'app' else None)
+        start_service(service, programs, env, service.log_file_in(run_data_dir),
+                      {'config_file': config_file} if service.name == 'app' else None)
 
     time.sleep(startup_check_seconds)
     failed = [service for service in services if not running_process(service)]
     if failed:
         for service in failed:
-            print(f"{service.name} stopped right after starting. The end of {relative(service.log_file)}:", file=sys.stderr)
-            print(''.join(last_lines(service.log_file, 20)), file=sys.stderr, end='')
+            log_file = service.log_file_in(run_data_dir)
+            print(f"{service.name} stopped right after starting. The end of {relative(log_file)}:", file=sys.stderr)
+            print(''.join(last_lines(log_file, 20)), file=sys.stderr, end='')
         stop()
         return 1
 
     print(f"Started. Control interface: http://localhost:{app_port}")
+    print(f"Data directory (and logs): {relative(run_data_dir)}")
     print('Logs: ops logs. Stop: ops stop.')
     return 0
 
@@ -391,7 +416,11 @@ def main(argv: Optional[Iterable[str]] = None) -> int:
         if args.command == 'status':
             return status()
         if args.command == 'logs':
-            return follow_logs([service.log_file for service in services])
+            log_files = [log for log in (service.current_log_file() for service in services) if log]
+            if not log_files:
+                print('No logs yet. Run ops start.', file=sys.stderr)
+                return 1
+            return follow_logs(log_files)
         if args.command == 'ips':
             return ips()
         return sample_stream(args.video_file)
