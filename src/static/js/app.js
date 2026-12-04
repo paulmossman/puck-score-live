@@ -1751,7 +1751,16 @@ function canHandlePrimaryAction() {
     if (document.getElementById('goal-entry-dialog').open) {
         return false;
     }
+    // Keys go elsewhere when another window or app has focus, or an iframe
+    // does (the WebRTC preview, or the scoresheet): document.hasFocus() is
+    // still true for an iframe, but it's then the active element.
+    if (!document.hasFocus()) {
+        return false;
+    }
     const activeTag = document.activeElement ? document.activeElement.tagName : '';
+    if (activeTag === 'IFRAME') {
+        return false;
+    }
     const isEditable = activeTag === 'INPUT' || activeTag === 'TEXTAREA' || activeTag === 'SELECT';
     if (isEditable) {
         return false;
@@ -2033,7 +2042,9 @@ document.addEventListener('keydown', handleGlobalKeypress);
 document.addEventListener('focusin', updatePrimaryActionKeypressIndicator);
 document.addEventListener('focusout', updatePrimaryActionKeypressIndicator);
 document.addEventListener('keyup', updatePrimaryActionKeypressIndicator);
-window.addEventListener('blur', updatePrimaryActionKeypressIndicator);
+// On blur, the iframe may not be the active element until afterwards.
+window.addEventListener('blur', () => setTimeout(updatePrimaryActionKeypressIndicator, 0));
+window.addEventListener('focus', updatePrimaryActionKeypressIndicator);
 updatePrimaryActionKeypressIndicator();
 window.addEventListener('message', (event) => {
     if (event.origin !== window.location.origin) {
