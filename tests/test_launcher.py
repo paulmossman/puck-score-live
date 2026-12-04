@@ -71,6 +71,88 @@ class FfmpegTests(unittest.TestCase):
                 launcher.find_ffmpeg_dir()
 
 
+class SampleStreamTests(unittest.TestCase):
+    def test_start_times(self):
+        cases = {
+            '0:20': 20,
+            '4:05': 245,
+            '1:05:32': 3932,
+            '90': 90,
+            ' 4:05 ': 245,
+        }
+        for text, seconds in cases.items():
+            with self.subTest(text=text):
+                self.assertEqual(launcher.parse_start_time(text), seconds)
+
+    def test_unrecognized_start_times_are_the_beginning(self):
+        for text in (None, '', 'abc', '4:5x', '1:60', '1:2:3:4', '-0:20', '4.5', ':20', '4:'):
+            with self.subTest(text=text):
+                self.assertEqual(launcher.parse_start_time(text), 0)
+
+    def test_concat_list_starts_the_first_pass_part_way_in(self):
+        lines = launcher.concat_list('/videos/game.mp4', 245, full_passes=2).splitlines()
+        self.assertEqual(lines, [
+            "file '/videos/game.mp4'",
+            'inpoint 245',
+            "file '/videos/game.mp4'",
+            "file '/videos/game.mp4'",
+        ])
+
+    def test_concat_list_quotes_apostrophes(self):
+        lines = launcher.concat_list("/videos/it's.mp4", 20, full_passes=0).splitlines()
+        self.assertEqual(lines[0], "file '/videos/it'\\''s.mp4'")
+
+    def test_command_reads_the_concat_list_only_when_starting_later(self):
+        later = launcher.sample_stream_command('ffmpeg', 'game.mp4', '/tmp/list.txt')
+        self.assertEqual(later[later.index('-i') + 1], '/tmp/list.txt')
+        self.assertIn('concat', later)
+        beginning = launcher.sample_stream_command('ffmpeg', 'game.mp4')
+        self.assertEqual(beginning[beginning.index('-i') + 1], 'game.mp4')
+        self.assertNotIn('concat', beginning)
+
+
+    def test_format_position(self):
+        self.assertEqual(launcher.format_position(5), '0:05')
+        self.assertEqual(launcher.format_position(605.9), '10:05')
+        self.assertEqual(launcher.format_position(3932), '1:05:32')
+
+    def test_playback_position_wraps_with_the_loop(self):
+        self.assertEqual(launcher.playback_position(600, 30, 3600), 630)
+        self.assertEqual(launcher.playback_position(3500, 200, 3600), 100)
+        self.assertEqual(launcher.playback_position(3500, 200, None), 3700)
+
+    def test_jump_ahead_wraps_past_the_end(self):
+        self.assertEqual(launcher.jump_position(630.4, 600, 3600), 1230)
+        self.assertEqual(launcher.jump_position(3300, 600, 3600), 300)
+        self.assertEqual(launcher.jump_position(3300, 600, None), 3900)
+
+    def test_jump_back_stops_at_the_beginning(self):
+        self.assertEqual(launcher.jump_position(1230, -600, 3600), 630)
+        self.assertEqual(launcher.jump_position(300, -600, 3600), 0)
+
+    def test_decode_keys(self):
+        cases = {
+            '\x1b[C': 'right', '\x1bOC': 'right', '\xe0M': 'right', '\x00M': 'right',
+            '\x1b[D': 'left', '\x1bOD': 'left', '\xe0K': 'left', '\x00K': 'left',
+            'q': 'quit', 'Q': 'quit',
+            '\x1b[A': None, 'x': None, '\x1b': None,
+        }
+        for text, key in cases.items():
+            with self.subTest(text=text):
+                self.assertEqual(launcher.decode_key(text), key)
+
+    def test_video_duration(self):
+        result = subprocess.CompletedProcess([], 0, stdout='3600.250000\n', stderr='')
+        with mock.patch.object(launcher.subprocess, 'run', return_value=result):
+            self.assertEqual(launcher.video_duration('ffprobe', 'game.mp4'), 3600.25)
+
+    def test_unknown_video_duration(self):
+        result = subprocess.CompletedProcess([], 0, stdout='N/A\n', stderr='')
+        with mock.patch.object(launcher.subprocess, 'run', return_value=result):
+            self.assertIsNone(launcher.video_duration('ffprobe', 'game.mp4'))
+        self.assertIsNone(launcher.video_duration(None, 'game.mp4'))
+
+
 class PidFileTests(unittest.TestCase):
     def setUp(self):
         directory = tempfile.TemporaryDirectory()

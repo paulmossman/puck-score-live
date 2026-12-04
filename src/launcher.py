@@ -8,7 +8,10 @@ Run from the repository root with the venv's Python (ops.yml does this):
     python src/launcher.py status
     python src/launcher.py logs
     python src/launcher.py ips
-    python src/launcher.py sample-stream <video-file>
+    python src/launcher.py sample-stream <video-file> [start-time]
+
+While sample-stream runs, the left and right arrow keys jump back and ahead
+10 minutes, and q quits.
 
 MediaMTX and the app run in the background, detached from the terminal, each
 with a PID file in data/ and a log in the run's data directory
@@ -22,6 +25,7 @@ import shutil
 import socket
 import subprocess
 import sys
+import tempfile
 import time
 from dataclasses import dataclass
 from typing import Callable, Dict, Iterable, List, Optional, Sequence
@@ -375,19 +379,236 @@ def ips() -> int:
     return 0
 
 
-def sample_stream(video_file: str) -> int:
+def parse_start_time(text: Optional[str]) -> int:
+    """Seconds into the video for a start time like 4:05, 1:05:32 or 90.
+
+    Anything else (or nothing) is 0, the beginning. Minutes and seconds after
+    the first part must be 0-59.
+    """
+    if not text:
+        return 0
+    parts = text.strip().split(':')
+    if len(parts) > 3 or not all(part.isdigit() for part in parts):
+        return 0
+    numbers = [int(part) for part in parts]
+    if any(number > 59 for number in numbers[1:]):
+        return 0
+    seconds = 0
+    for number in numbers:
+        seconds = seconds * 60 + number
+    return seconds
+
+
+# How many full passes of the video follow the first, partial one when
+# sample-stream starts part-way in; -stream_loop repeats them all after that.
+sample_stream_full_passes = 1000
+
+
+def concat_list(video_file: str, start_seconds: int, full_passes: int = sample_stream_full_passes) -> str:
+    """An ffmpeg concat list: the video from start_seconds, then full passes."""
+    quoted = "'" + os.path.abspath(video_file).replace("'", "'\\''") + "'"
+    lines = [f"file {quoted}", f"inpoint {start_seconds}"]
+    lines += [f"file {quoted}"] * full_passes
+    return '\n'.join(lines) + '\n'
+
+
+def sample_stream_command(ffmpeg: str, video_file: str, list_file: Optional[str] = None) -> List[str]:
+    """The ffmpeg command for sample_stream(); list_file is a concat_list().
+
+    Starting part-way in uses a concat list rather than -ss with
+    -stream_loop: with -ss, ffmpeg subtracts the seek from every loop's
+    timestamps, not just the first, so later loops start with a few
+    seconds of frames bunched up on one timestamp. The concat demuxer times
+    each entry from where it starts. With the video copied, the first pass
+    starts at the keyframe at or before the start time.
+    """
+    source = ['-f', 'concat', '-safe', '0', '-i', list_file] if list_file else ['-i', video_file]
+    return [ffmpeg, '-hide_banner', '-nostdin', '-re', '-stream_loop', '-1', *source,
+            '-c:v', 'copy', '-c:a', 'aac', '-b:a', '128k', '-f', 'flv', 'rtmp://localhost:1935/psl']
+
+
+# How far the arrow keys jump in sample-stream. Each jump restarts ffmpeg, so
+# the stream drops for a few seconds; big jumps keep that to a few.
+sample_stream_jump_seconds = 10 * 60
+
+
+def format_position(seconds: float) -> str:
+    seconds = int(seconds)
+    hours, rest = divmod(seconds, 3600)
+    minutes, seconds = divmod(rest, 60)
+    return f"{hours}:{minutes:02d}:{seconds:02d}" if hours else f"{minutes}:{seconds:02d}"
+
+
+def video_duration(ffprobe: Optional[str], video_file: str) -> Optional[float]:
+    """The video's length in seconds, or None if ffprobe can't tell."""
+    if not ffprobe:
+        return None
+    try:
+        result = subprocess.run(
+            [ffprobe, '-v', 'error', '-show_entries', 'format=duration', '-of', 'csv=p=0', video_file],
+            capture_output=True, text=True, timeout=30,
+        )
+        duration = float(result.stdout.strip())
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return None
+    return duration if duration > 0 else None
+
+
+def playback_position(start_seconds: float, elapsed_seconds: float, duration: Optional[float]) -> float:
+    """Where the looping video is, elapsed_seconds after starting at start_seconds."""
+    position = start_seconds + elapsed_seconds
+    return position % duration if duration else position
+
+
+def jump_position(position: float, jump_seconds: float, duration: Optional[float]) -> int:
+    """Where a jump from position lands: back stops at the beginning, ahead
+    past the end wraps around, as the loop would."""
+    target = max(0.0, position + jump_seconds)
+    if duration:
+        target %= duration
+    return int(target)
+
+
+def decode_key(text: str) -> Optional[str]:
+    """'left', 'right' or 'quit' for the keys sample-stream reads, else None.
+
+    POSIX terminals send ESC [ C / ESC O C for the arrows; Windows' msvcrt
+    sends a prefix of \\xe0 or \\x00 and then M (right) or K (left).
+    """
+    if text in ('\x1b[C', '\x1bOC', '\xe0M', '\x00M'):
+        return 'right'
+    if text in ('\x1b[D', '\x1bOD', '\xe0K', '\x00K'):
+        return 'left'
+    if text in ('q', 'Q'):
+        return 'quit'
+    return None
+
+
+class KeyReader:
+    """Reads single key presses from the terminal without waiting for Enter.
+
+    Does nothing (read() just waits) when stdin isn't a terminal.
+    """
+
+    def __init__(self) -> None:
+        self.enabled = sys.stdin.isatty()
+        self._saved_attributes = None
+
+    def __enter__(self) -> 'KeyReader':
+        if self.enabled and os.name != 'nt':
+            import termios
+            import tty
+            fd = sys.stdin.fileno()
+            self._saved_attributes = termios.tcgetattr(fd)
+            tty.setcbreak(fd)
+        return self
+
+    def __exit__(self, *exc_info) -> None:
+        if self._saved_attributes is not None:
+            import termios
+            termios.tcsetattr(sys.stdin.fileno(), termios.TCSADRAIN, self._saved_attributes)
+
+    def read(self, timeout: float) -> Optional[str]:
+        """The next key ('left', 'right' or 'quit') within timeout seconds, else None."""
+        if not self.enabled:
+            time.sleep(timeout)
+            return None
+        if os.name == 'nt':
+            return self._read_windows(timeout)
+        return self._read_posix(timeout)
+
+    def _read_posix(self, timeout: float) -> Optional[str]:
+        import select
+        fd = sys.stdin.fileno()
+        if not select.select([fd], [], [], timeout)[0]:
+            return None
+        text = os.read(fd, 1).decode(errors='replace')
+        # The rest of an escape sequence arrives right behind the ESC.
+        while text.startswith('\x1b') and len(text) < 3 and select.select([fd], [], [], 0.05)[0]:
+            text += os.read(fd, 1).decode(errors='replace')
+        return decode_key(text)
+
+    def _read_windows(self, timeout: float) -> Optional[str]:
+        import msvcrt
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            if msvcrt.kbhit():
+                text = msvcrt.getwch()
+                if text in ('\xe0', '\x00'):
+                    text += msvcrt.getwch()
+                return decode_key(text)
+            time.sleep(0.05)
+        return None
+
+
+def stop_subprocess(process: subprocess.Popen, timeout: float = 5) -> None:
+    if process.poll() is not None:
+        return
+    process.terminate()
+    try:
+        process.wait(timeout)
+    except subprocess.TimeoutExpired:
+        process.kill()
+        process.wait()
+
+
+def sample_stream(video_file: str, start_time: Optional[str] = None) -> int:
     """Loops a video file into MediaMTX as if it were the phone's RTMP stream.
 
     The video must be H.264; it is copied, not re-encoded. The audio is
     re-encoded because some files have AAC with no codec config (no
     AudioSpecificConfig), and MediaMTX drops an RTMP publisher whose audio
     track it can't set up.
+
+    The arrow keys jump back or ahead by restarting ffmpeg at the new
+    position. The stream drops for a few seconds each time, so the app sees
+    it go away and come back, as when the phone's connection drops. The
+    position is worked out from the time elapsed (ffmpeg runs at real speed
+    with -re), so it can be a second or two off.
     """
-    ffmpeg = shutil.which('ffmpeg', path=find_ffmpeg_dir())
-    command = [ffmpeg, '-re', '-stream_loop', '-1', '-i', video_file,
-               '-c:v', 'copy', '-c:a', 'aac', '-b:a', '128k', '-f', 'flv', 'rtmp://localhost:1935/psl']
+    start_seconds = parse_start_time(start_time)
+    if start_time and not start_seconds and start_time.strip().strip(':0'):
+        print(f"Start time {start_time!r} not recognized (use e.g. 4:05 or 1:05:32); starting at the beginning.",
+              file=sys.stderr)
+    ffmpeg_dir = find_ffmpeg_dir()
+    ffmpeg = shutil.which('ffmpeg', path=ffmpeg_dir)
+    duration = video_duration(shutil.which('ffprobe', path=ffmpeg_dir), video_file)
+    if duration and start_seconds >= duration:
+        print(f"Start time {format_position(start_seconds)} is past the end of the video "
+              f"({format_position(duration)}); starting at the beginning.", file=sys.stderr)
+        start_seconds = 0
+
     try:
-        return subprocess.run(command).returncode
+        with KeyReader() as keys:
+            if keys.enabled:
+                jump = format_position(sample_stream_jump_seconds)
+                print(f"Left/right arrow: jump back/ahead {jump}. q: quit.", flush=True)
+            while True:
+                print(f"\nStreaming {os.path.basename(video_file)} from {format_position(start_seconds)}"
+                      + (f" of {format_position(duration)}" if duration else '') + '.', flush=True)
+                list_file = None
+                if start_seconds:
+                    with tempfile.NamedTemporaryFile('w', suffix='.txt', prefix='sample-stream-', delete=False) as handle:
+                        handle.write(concat_list(video_file, start_seconds))
+                        list_file = handle.name
+                process = subprocess.Popen(sample_stream_command(ffmpeg, video_file, list_file),
+                                           stdin=subprocess.DEVNULL)
+                started_at = time.monotonic()
+                try:
+                    key = None
+                    while process.poll() is None and key not in ('left', 'right', 'quit'):
+                        key = keys.read(0.2)
+                    if process.poll() is not None and key is None:
+                        return process.returncode
+                    if key == 'quit':
+                        return 0
+                    position = playback_position(start_seconds, time.monotonic() - started_at, duration)
+                    direction = 1 if key == 'right' else -1
+                    start_seconds = jump_position(position, direction * sample_stream_jump_seconds, duration)
+                finally:
+                    stop_subprocess(process)
+                    if list_file:
+                        os.remove(list_file)
     except KeyboardInterrupt:
         return 0
 
@@ -402,8 +623,10 @@ def main(argv: Optional[Iterable[str]] = None) -> int:
     commands.add_parser('status')
     commands.add_parser('logs')
     commands.add_parser('ips', help='list the IPv4 addresses of the interfaces that are up')
-    sample = commands.add_parser('sample-stream', help='loop an H.264 video file in as the incoming stream')
+    sample = commands.add_parser('sample-stream', help='loop an H.264 video file in as the incoming stream; the arrow keys jump back/ahead 10 minutes')
     sample.add_argument('video_file')
+    sample.add_argument('start_time', nargs='?',
+                        help='where in the video to start, e.g. 0:20, 4:05 or 1:05:32 (default: the beginning)')
     args = parser.parse_args(argv)
 
     try:
@@ -423,7 +646,7 @@ def main(argv: Optional[Iterable[str]] = None) -> int:
             return follow_logs(log_files)
         if args.command == 'ips':
             return ips()
-        return sample_stream(args.video_file)
+        return sample_stream(args.video_file, args.start_time)
     except LaunchError as error:
         print(f"Error: {error}", file=sys.stderr)
         return 1
