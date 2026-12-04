@@ -38,7 +38,24 @@ FACEOFF_CAP = 1.0                   # how far a faceoff zooms in before the drop
 CONTAIN_HALF = 1.0                  # seconds (0: the step's own framing; None: off)
 MAX_MOVE = 1.0                      # most the box moves, frame widths per second...
 MAX_ZOOM_CHANGE = 0.6               # ... and changes size
-POST_TAU = 0.2                      # final two-stage ease of the output, seconds per stage (0: off)
+# How smoothly to follow. The framing wanted at each step jumps around with
+# each set of detections (a player missed for a moment, or counting a bit more
+# or less), which made the 'responsive' output "breathe" (zoom in and out) and
+# surge. 'steady' holds each edge at its widest over a short window and eases
+# the zoom more slowly than the position: about half the jerkiness and zoom
+# swings, without cutting off more of the play.
+#   envelope:  seconds either side: each edge held at its widest over this window (0: off)
+#   post_tau:  final two-stage ease of the position, seconds per stage (0: off)
+#   zoom_tau:  ... and of the zoom (crop width)
+#   limit_target: apply the speed limits (MAX_MOVE, MAX_ZOOM_CHANGE) to the
+#              target before the final ease. (Applied to the eased output, as
+#              'responsive' does, the two together move much slower than the
+#              limits: a zoom-out before a pan could arrive late.)
+PROFILES = {
+    'steady': {'envelope': 0.4, 'post_tau': 0.3, 'zoom_tau': 0.4, 'limit_target': True},
+    'responsive': {'envelope': 0.0, 'post_tau': 0.2, 'zoom_tau': 0.2, 'limit_target': False},   # the earlier behaviour
+}
+SMOOTHING = 'steady'
 
 
 def _fit(box, min_w):
@@ -63,13 +80,25 @@ def _contain(box, inner):
 
 
 class LookAhead(object):
-    def __init__(self, delay, fps=10.0, max_zoom=2.5):
+    def __init__(self, delay, fps=10.0, max_zoom=2.5, smoothing=None):
         self.fps = fps
         self.min_w = 1.0 / max_zoom
         self.ahead = int(round(delay * fps))          # steps held back
-        self.lead = int(round((min(0.15 * delay, 0.5) + 2 * POST_TAU) * fps))   # anticipation (+ the final ease's lag)
+        profile = PROFILES[smoothing or SMOOTHING]
+        self.post_tau, zoom_tau = profile['post_tau'], profile['zoom_tau']
+        self.lead = int(round((min(0.15 * delay, 0.5) + 2 * self.post_tau) * fps))   # anticipation (+ the final ease's lag)
+        self.zoom_lead = int(round((min(0.15 * delay, 0.5) + 2 * zoom_tau) * fps))
         self.half = int(round(min(0.5 * delay, 2.0) * fps))
-        self.ramp = min(0.6 * delay, 2.5)              # seconds to ease out before a pan
+        self.envelope = int(round(profile['envelope'] * fps))
+        self.limit_target = profile['limit_target']
+        self.limited = None    # the last speed-limited target (limit_target)
+        self.k_move = 1 - math.exp(-1.0 / (fps * self.post_tau)) if self.post_tau > 0 else 1.0
+        self.k_zoom = 1 - math.exp(-1.0 / (fps * zoom_tau)) if zoom_tau > 0 else 1.0
+        # Before a pan: ease out to the full frame over `ramp` seconds, ending
+        # `ramp_early` before the pan (the final ease lags behind); shorter
+        # if the slower ease leaves less of the look-ahead for it.
+        self.ramp_early = 5 * max(self.post_tau, zoom_tau)
+        self.ramp = max(min(0.6 * delay, 2.5, delay - self.ramp_early - 0.1), 0.5)
         self.ramp_in = 1.2                             # ... and back in after one
         self.hold = int(round(min(delay, 3.0) * fps))  # faceoff framing frozen this long before the drop
         self.max_move = MAX_MOVE / fps
@@ -107,7 +136,7 @@ class LookAhead(object):
         return out
 
     def _trim(self):
-        keep_from = self.next_out - self.half - self.lead - 1
+        keep_from = self.next_out - self.half - max(self.lead, self.zoom_lead) - self.envelope - 1
         drop = keep_from - self.base
         if drop > 500:
             del self.t[:drop], self.mode[:drop], self.held[:drop], self.level[:drop]
@@ -122,10 +151,31 @@ class LookAhead(object):
             return list(FULL)
         if self.mode[k] in FACEOFF_MODES:
             return _lerp(FULL, self.held[k], min(self.level[k], FACEOFF_CAP))
-        j = k
-        while j + 1 < min(k + self.lead + 1, n) and self.mode[j + 1] == self.mode[k]:
-            j += 1
-        return list(self.held[j])
+        def ahead(steps):
+            j = k
+            while j + 1 < min(k + steps + 1, n) and self.mode[j + 1] == self.mode[k]:
+                j += 1
+            return self._enveloped(j)
+        box = ahead(self.lead)
+        if self.zoom_lead != self.lead:
+            # The zoom eases more slowly, so it looks further ahead: keep the
+            # position from `lead` and take the size from `zoom_lead`.
+            box[2] = ahead(self.zoom_lead)[2]
+        return box
+
+    def _enveloped(self, k):
+        """held[k], or with an envelope: the box holding the widest edges over the
+        steps around k in the same mode (so a player missed for a moment
+        doesn't shrink the framing)."""
+        if not self.envelope:
+            return list(self.held[k])
+        boxes = [self.held[j] for j in range(max(k - self.envelope, 0), min(k + self.envelope + 1, len(self.t)))
+                 if self.mode[j] == self.mode[k]]
+        x0 = min(b[0] - b[2] / 2 for b in boxes)
+        x1 = max(b[0] + b[2] / 2 for b in boxes)
+        y0 = min(b[1] - b[2] / 2 for b in boxes)
+        y1 = max(b[1] + b[2] / 2 for b in boxes)
+        return [(x0 + x1) / 2, (y0 + y1) / 2, max(x1 - x0, y1 - y0)]
 
     def _smoothed(self, k):
         """Centred, Hann-weighted average of the led boxes around step k (kept index)."""
@@ -166,7 +216,7 @@ class LookAhead(object):
         n = len(self.t)
         t, mode = self.t[k], self.mode[k]
         if mode in HOLD_MODES:
-            self.last, self.eased, self.frozen = list(FULL), list(FULL), None
+            self.last, self.eased, self.frozen, self.limited = list(FULL), list(FULL), None, list(FULL)
             return t, mode, list(FULL)
         if mode not in FACEOFF_MODES + ('drop',):
             self.frozen = None
@@ -185,11 +235,11 @@ class LookAhead(object):
             # About to pan: ease out to the full frame.
             for j in range(k + 1, n):
                 dt = self.t[j] - t
-                if dt > self.ramp + 5 * POST_TAU:
+                if dt > self.ramp + self.ramp_early:
                     break
                 if self.mode[j] == 'panning':
                     # 0 at ramp seconds before; 1 a little before the pan (the final ease lags)
-                    f = min(max(1 - (dt - 5 * POST_TAU) / self.ramp, 0.0), 1.0)
+                    f = min(max(1 - (dt - self.ramp_early) / self.ramp, 0.0), 1.0)
                     f = f * f * (3 - 2 * f)
                     box = [b + (full - b) * f for b, full in zip(box, FULL)]
                     break
@@ -208,12 +258,14 @@ class LookAhead(object):
         box = _fit(box, self.min_w)
         if self.last is not None:                       # no jumps (e.g. into the faceoff, out of a drop)
             limits = (self.max_move, self.max_move, self.max_zoom_change)
-            box = [p + min(max(b - p, -m), m) for p, b, m in zip(self.last, box, limits)]
+            ref = self.limited if self.limit_target and self.limited is not None else self.last
+            box = [p + min(max(b - p, -m), m) for p, b, m in zip(ref, box, limits)]
             box = _fit(box, self.min_w)
-        if POST_TAU > 0 and self.last is not None:      # ease in and out of every change
-            k_e = 1 - math.exp(-1.0 / (self.fps * POST_TAU))
-            self.eased = [e + (b - e) * k_e for e, b in zip(self.eased, box)]
-            box = _fit([l + (e - l) * k_e for l, e in zip(self.last, self.eased)], self.min_w)
+        self.limited = list(box)
+        if (self.k_move < 1 or self.k_zoom < 1) and self.last is not None:   # ease in and out of every change
+            ks = (self.k_move, self.k_move, self.k_zoom)
+            self.eased = [e + (b - e) * k_e for e, b, k_e in zip(self.eased, box, ks)]
+            box = _fit([l + (e - l) * k_e for l, e, k_e in zip(self.last, self.eased, ks)], self.min_w)
         elif self.eased is None:
             self.eased = list(box)
         self.last = box

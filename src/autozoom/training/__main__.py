@@ -12,10 +12,11 @@ Commands:
     train              train the detector and export it to ONNX
     render GAME...     render auto-zoom debug videos
     clips              re-render the feedback clips (work/clips.csv), before vs after
+    demo VIDEO EVENTS  raw video above auto-zoom, play stop/start from EVENTS
     review-export      hand the most doubtful frames to Label Studio
     review-import FILE bring Label Studio's corrections back
 
-Data lives under --data (default: training-data/), which has raw/<game>.MOV,
+Data lives under --data (default: src/autozoom/training/data/), which has raw/<game>.MOV,
 youtube/<game>.mp4, and work/ for everything generated. Generated files can
 show people (players, spectators): keep them out of git.
 """
@@ -24,8 +25,8 @@ import argparse
 import os
 import sys
 
-DEFAULT_DATA = 'training-data'
-TRAIN_GAMES = ['11-21', '11-23']
+DEFAULT_DATA = os.path.relpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'data'))
+TRAIN_GAMES = ['11-21', '11-23', '11-29', '12-02']
 TEST_GAMES = ['11-15']
 
 
@@ -47,6 +48,16 @@ def _find(folder, game):
     return None
 
 
+def az_default_faceoff_zoom():
+    from ..zoom import Settings
+    return Settings.faceoff_zoom
+
+
+def az_default_smoothing():
+    from ..lookahead import SMOOTHING
+    return SMOOTHING
+
+
 def log(message):
     print(message, file=sys.stderr, flush=True)
 
@@ -60,7 +71,7 @@ def main():
         s = sub.add_parser(name)
         s.add_argument('games', nargs='*', default=TRAIN_GAMES + TEST_GAMES)
         if name == 'render':
-            s.add_argument('--model', default=None, help='ONNX model (default: the packaged one)')
+            s.add_argument('--model', default=None, help='ONNX model (default: the pinned release, see src/autozoom/model.py)')
             s.add_argument('--start', type=float, default=None, help='raw seconds; default: Period 1')
             s.add_argument('--duration', type=float, default=None)
             s.add_argument('--suffix', default='')
@@ -79,14 +90,28 @@ def main():
     s.add_argument('--imgsz', type=int, default=960)
     s.add_argument('--batch', type=int, default=8)
     s = sub.add_parser('clips')
-    s.add_argument('--model', default=None, help='ONNX model (default: the packaged one)')
+    s.add_argument('--model', default=None, help='ONNX model (default: the pinned release, see src/autozoom/model.py)')
     s.add_argument('--lookahead', type=float, default=3.0)
     s.add_argument('--tag', default='new', help='names this round in the output files')
     s.add_argument('--only', type=int, nargs='*', help='clip numbers (default: all)')
     s.add_argument('--replan', action='store_true',
                    help="reuse the saved auto-zoom steps; only re-run the look-ahead plan (after lookahead.py changes)")
+    s = sub.add_parser('demo', help='raw video above auto-zoom, with play stop/start from a file')
+    s.add_argument('video')
+    s.add_argument('events', help='text file of "m:ss: Play starts" / "m:ss: Play stops" lines')
+    s.add_argument('--model', default=None, help='ONNX model (default: the pinned release, see src/autozoom/model.py)')
+    s.add_argument('--lookahead', type=float, default=3.0)
+    s.add_argument('--faceoff-zoom', choices=['confident', 'gradual'], default=az_default_faceoff_zoom(),
+                   help="in a stoppage: 'confident' stays zoomed out until the faceoff is clearly about to "
+                        "happen; 'gradual' (earlier behaviour) zooms in as players gather")
+    s.add_argument('--smoothing', choices=['steady', 'responsive'], default=az_default_smoothing(),
+                   help="how smoothly to follow: 'steady' or 'responsive' (the earlier smoothing)")
+    s.add_argument('--replan', action='store_true',
+                   help="reuse the saved auto-zoom steps; only re-run the smoothing and the render")
     s = sub.add_parser('review-export')
     s.add_argument('--count', type=int, default=150)
+    s.add_argument('--games', nargs='*', help='only frames from these games (default: all)')
+    s.add_argument('--out', default='tasks.json', help='file name in work/review/ (another name adds tasks to a project)')
     s = sub.add_parser('review-import')
     s.add_argument('export_file')
     args = p.parse_args()
@@ -123,10 +148,13 @@ def main():
         train.run(args, log)
     elif args.command == 'review-export':
         from . import review
-        review.export(args.data, args.count, log)
+        review.export(args.data, args.count, log, games=args.games, out_name=args.out)
     elif args.command == 'review-import':
         from . import review
         review.import_export(args.data, args.export_file, log)
+    elif args.command == 'demo':
+        from . import demo
+        demo.run(args, log)
     elif args.command == 'clips':
         from . import clips
         clips.run(args, paths, log)

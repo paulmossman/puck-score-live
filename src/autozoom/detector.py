@@ -8,6 +8,9 @@ AUTOZOOM_PROVIDERS=cpu) to force the CPU.
 Handles both Ultralytics ONNX output layouts: (1, 4 + classes, N) boxes that
 need non-maximum suppression (YOLOv8/11), and (1, N, 6) final detections
 (end-to-end models such as YOLO26).
+
+By default it loads the pinned model release (model.py), downloading it from
+GitHub the first time.
 """
 
 import os
@@ -16,7 +19,6 @@ import cv2
 import numpy as np
 
 CLASSES = ['player', 'goalie', 'referee']
-DEFAULT_MODEL = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'models', 'autozoom-detector.onnx')
 PREFERRED = ['CoreMLExecutionProvider', 'CUDAExecutionProvider', 'DmlExecutionProvider',
              'CPUExecutionProvider']
 
@@ -50,8 +52,13 @@ class Detection(object):
 
 
 class Detector(object):
-    def __init__(self, model=DEFAULT_MODEL, providers=None, conf=0.35, iou=0.5):
+    def __init__(self, model=None, providers=None, conf=0.35, iou=0.5, log=None):
+        """model: an .onnx path; by default the pinned release (model.py), downloaded if missing."""
         import onnxruntime as ort
+
+        if model is None:
+            from .model import ensure_model
+            model = ensure_model(log=log)
 
         self.conf, self.iou = conf, iou
         options = ort.SessionOptions()

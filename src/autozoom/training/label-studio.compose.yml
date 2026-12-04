@@ -1,0 +1,30 @@
+# Label Studio, for correcting the detector's labels (see src/autozoom/LABELLING.md).
+#
+# Start (from the repo root; runs in the foreground, Ctrl+C stops it, and the
+# container is deleted when it stops):
+#
+#   docker compose -f src/autozoom/training/label-studio.compose.yml run --rm --service-ports label-studio
+#
+# Everything worth keeping is outside the container: the frames are read from
+# src/autozoom/training/data/work/, and the project, logins and corrections are
+# kept in data/work/review/ls-data/ there. Reachable from this computer only.
+#
+# On the very first start (empty ls-data/), set LABEL_STUDIO_PASSWORD in the
+# environment to create the login labeller@localhost.
+
+name: autozoom-labels
+
+services:
+  label-studio:
+    image: heartexlabs/label-studio:latest
+    ports:
+      - "127.0.0.1:8080:8080"
+    volumes:
+      - ./data/work:/label-studio/files
+      - ./data/work/review/ls-data:/label-studio/data
+    environment:
+      LABEL_STUDIO_LOCAL_FILES_SERVING_ENABLED: "true"
+      LABEL_STUDIO_LOCAL_FILES_DOCUMENT_ROOT: /label-studio/files
+      LABEL_STUDIO_DISABLE_SIGNUP_WITHOUT_LINK: "true"
+      LABEL_STUDIO_USERNAME: labeller@localhost
+      LABEL_STUDIO_PASSWORD: ${LABEL_STUDIO_PASSWORD:-}

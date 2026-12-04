@@ -33,6 +33,13 @@ def official(x, y, h=0.09):
     return player(x, y, az.REFEREE, h)
 
 
+def gradual():
+    """An AutoZoom with the earlier stoppage behaviour (zoom in as the players gather)."""
+    settings = az.Settings()
+    settings.faceoff_zoom = 'gradual'
+    return az.AutoZoom(settings, fps=FPS)
+
+
 def edges(box):
     return box[0] - box[2] / 2, box[0] + box[2] / 2
 
@@ -105,7 +112,7 @@ class AutoZoomTests(unittest.TestCase):
         self.assertEqual(zoomer.raw, [0.5, 0.5, 1.0])
 
     def test_locks_on_a_gathered_still_faceoff_centred_on_the_official(self):
-        zoomer = az.AutoZoom(fps=FPS)
+        zoomer = gradual()
         self.run_zoom(zoomer, 3, lambda t: [player(0.2, 0.5)], clock_running=True)
         faceoff = lambda t: [official(0.6, 0.6), player(0.57, 0.6), player(0.63, 0.6), player(0.53, 0.55),
                              player(0.67, 0.55), player(0.53, 0.66), player(0.69, 0.65)]
@@ -121,7 +128,7 @@ class AutoZoomTests(unittest.TestCase):
         self.assertEqual(zoomer.raw, locked)
 
     def test_lock_widens_when_a_player_leaves_it(self):
-        zoomer = az.AutoZoom(fps=FPS)
+        zoomer = gradual()
         self.run_zoom(zoomer, 3, lambda t: [player(0.2, 0.5)], clock_running=True)
         faceoff = [official(0.6, 0.6), player(0.57, 0.6), player(0.63, 0.6), player(0.53, 0.55),
                    player(0.67, 0.55), player(0.53, 0.66), player(0.69, 0.65)]
@@ -134,7 +141,7 @@ class AutoZoomTests(unittest.TestCase):
         self.assertGreater(edges(zoomer.raw)[1], 0.87)
 
     def test_lock_shrinks_back_when_a_player_leaves_the_faceoff(self):
-        zoomer = az.AutoZoom(fps=FPS)
+        zoomer = gradual()
         self.run_zoom(zoomer, 3, lambda t: [player(0.2, 0.5)], clock_running=True)
         faceoff = [official(0.6, 0.6), player(0.57, 0.6), player(0.63, 0.6), player(0.53, 0.55),
                    player(0.67, 0.55), player(0.53, 0.66), player(0.69, 0.65)]
@@ -158,7 +165,7 @@ class AutoZoomTests(unittest.TestCase):
         self.assertGreater(box[2], 0.8)
 
     def test_official_crouching_locks(self):
-        zoomer = az.AutoZoom(fps=FPS)
+        zoomer = gradual()
         self.run_zoom(zoomer, 3, lambda t: [player(0.2, 0.5)], clock_running=True)
         crouch = lambda t: [official(0.6, 0.6, h=0.09 if t < 6 else 0.065), player(0.57, 0.6),
                             player(0.63, 0.6), player(0.53, 0.55), player(0.15, 0.5)]
@@ -172,6 +179,83 @@ class AutoZoomTests(unittest.TestCase):
         self.run_zoom(zoomer, 10, faceoff, start=3, clock_running=False)
         _, mode = self.run_zoom(zoomer, 0.5, faceoff, start=13, clock_running=True)
         self.assertEqual(mode, 'drop')
+
+
+
+FACEOFF = [official(0.6, 0.6), player(0.57, 0.6), player(0.63, 0.6), player(0.53, 0.55),
+           player(0.67, 0.55), player(0.53, 0.66), player(0.69, 0.65)]
+
+
+class ConfidentFaceoffTests(AutoZoomTests.__base__):
+    """Settings.faceoff_zoom 'confident' (the default): stay zoomed out in a
+    stoppage until the faceoff is clearly about to happen."""
+    run_zoom = AutoZoomTests.run_zoom
+
+    def whistle(self, zoomer):
+        self.run_zoom(zoomer, 3, lambda t: [player(0.2, 0.5)], clock_running=True)   # whistle at t=3
+
+    def test_it_is_the_default(self):
+        self.assertEqual(az.Settings.faceoff_zoom, 'confident')
+
+    def test_stays_zoomed_out_soon_after_the_whistle_even_if_players_gather(self):
+        zoomer = az.AutoZoom(fps=FPS)
+        self.whistle(zoomer)
+        box, mode = self.run_zoom(zoomer, 6, lambda t: FACEOFF, start=3, clock_running=False)
+        self.assertEqual(mode, 'faceoff')
+        self.assertEqual(zoomer.level, 0.0)
+        self.assertGreater(box[2], 0.95)
+
+    def test_players_drifting_around_never_zoom_in(self):
+        zoomer = az.AutoZoom(fps=FPS)
+        self.whistle(zoomer)
+        drift = lambda t: [official(0.6, 0.6)] + [
+            player(x + 0.04 * np.sin(1.5 * t + k), y) for k, (x, y) in enumerate(
+                [(0.57, 0.6), (0.63, 0.6), (0.53, 0.55), (0.67, 0.55), (0.53, 0.66)])]
+        self.run_zoom(zoomer, 2, drift, start=3, clock_running=False)    # 'whistle'
+        for second in range(5, 20):
+            box, mode = self.run_zoom(zoomer, 1, drift, start=second, clock_running=False)
+            self.assertEqual(mode, 'faceoff', second)
+            self.assertGreater(box[2], 0.95, second)
+
+    def test_locks_once_gathered_and_still_late_enough(self):
+        zoomer = az.AutoZoom(fps=FPS)
+        self.whistle(zoomer)
+        _, mode = self.run_zoom(zoomer, 10, lambda t: FACEOFF, start=3, clock_running=False)
+        self.assertEqual(mode, 'locked')
+        self.assertAlmostEqual(zoomer.raw[0], 0.6, delta=0.02)
+
+    def test_official_crouching_locks(self):
+        zoomer = az.AutoZoom(fps=FPS)
+        self.whistle(zoomer)
+        # Three players (too few to lock on stillness alone), then the official crouches.
+        crouch = lambda t: [official(0.6, 0.6, h=0.09 if t < 12 else 0.065), player(0.57, 0.6),
+                            player(0.63, 0.6), player(0.53, 0.55), player(0.15, 0.5)]
+        _, mode = self.run_zoom(zoomer, 8.5, crouch, start=3, clock_running=False)
+        self.assertEqual(mode, 'faceoff')
+        _, mode = self.run_zoom(zoomer, 1.5, crouch, start=11.5, clock_running=False)
+        self.assertEqual(mode, 'locked')
+
+    def test_lets_go_when_the_players_start_moving_again(self):
+        zoomer = az.AutoZoom(fps=FPS)
+        self.whistle(zoomer)
+        _, mode = self.run_zoom(zoomer, 10, lambda t: FACEOFF, start=3, clock_running=False)
+        self.assertEqual(mode, 'locked')
+        # Not a faceoff after all: everyone skates off to the left.
+        scatter = lambda t: [FACEOFF[0]] + [player(d.x - (t - 13) * 0.08, d.bottom) for d in FACEOFF[1:]]
+        box, mode = self.run_zoom(zoomer, 2.5, scatter, start=13, clock_running=False)
+        self.assertEqual(mode, 'faceoff')
+        self.assertEqual(zoomer.level, 0.0)
+
+    def test_settling_after_a_pan_in_a_stoppage_stays_zoomed_out(self):
+        zoomer = az.AutoZoom(fps=FPS)
+        self.whistle(zoomer)
+        self.run_zoom(zoomer, 4, lambda t: FACEOFF, start=3, clock_running=False)
+        self.run_zoom(zoomer, 1, lambda t: FACEOFF, start=7, clock_running=False,
+                      frame_at=lambda t: scene(int((t - 7) * 40)))
+        _, mode = self.run_zoom(zoomer, 0.5, lambda t: FACEOFF, start=8, clock_running=False,
+                                frame_at=lambda t: scene(40))
+        self.assertEqual(mode, 'settling')
+        self.assertEqual(zoomer.raw, [0.5, 0.5, 1.0])
 
 
 if __name__ == '__main__':

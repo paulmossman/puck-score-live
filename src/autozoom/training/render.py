@@ -74,9 +74,9 @@ def analyse(raw, start, duration, tl, al, detector, log):
     return rows
 
 
-def plan_lookahead(rows, delay):
+def plan_lookahead(rows, delay, smoothing=None):
     """Replace each row's box with the look-ahead plan, run as it would be live."""
-    planner = LookAhead(delay, fps=FPS, max_zoom=az.Settings.max_zoom)
+    planner = LookAhead(delay, fps=FPS, max_zoom=az.Settings.max_zoom, smoothing=smoothing)
     planned = []
     for r in rows:
         planned += planner.push(r['t_video'], r['mode'], r['raw'], r['level'])
@@ -93,7 +93,7 @@ def _pixels(cx, cy, w, width, height):
     return x, y, cw, ch
 
 
-def write_commands(path, rows, width, height, fps):
+def write_commands(path, rows, width, height, fps, box=True):
     times = np.array([r['t_video'] for r in rows])
     boxes = np.array([[r['cx'], r['cy'], r['w']] for r in rows])
     scale = OUT_W / width
@@ -108,6 +108,9 @@ def write_commands(path, rows, width, height, fps):
             if state == last:
                 continue
             last = state
+            if not box:
+                f.write('%.4f crop@zoom w %d, crop@zoom h %d, crop@zoom x %d, crop@zoom y %d;\n' % (t, w, h, x, y))
+                continue
             f.write('%.4f crop@zoom w %d, crop@zoom h %d, crop@zoom x %d, crop@zoom y %d, '
                     'drawbox@box x %d, drawbox@box y %d, drawbox@box w %d, drawbox@box h %d, '
                     'drawbox@box color %s;\n' % (
@@ -133,7 +136,7 @@ def run(args, game, pth, log):
             rows = json.load(f)
         log('%s: replanning from %s' % (game, steps))
     else:
-        detector = Detector(args.model) if args.model else Detector()
+        detector = Detector(args.model, log=log)
         log('%s: raw %.0f-%.0f s, detector on %s' % (game, start, start + duration, detector.providers[0]))
         rows = analyse(pth['raw'], start, duration, tl, al, detector, log)
         if steps:

@@ -2,7 +2,8 @@
 
 Starts from a small COCO-pretrained Ultralytics model, trains on the Mac's GPU
 (MPS) when available, and exports a 16:9 ONNX model (544x960 input) to
-work/models/autozoom-detector.onnx. Copy it to src/autozoom/models/ to ship it.
+work/models/autozoom-detector.onnx. To ship it, publish it as a Release and
+update the pin in src/autozoom/model.py.
 """
 
 import os

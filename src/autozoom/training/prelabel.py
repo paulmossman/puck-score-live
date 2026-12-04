@@ -19,7 +19,8 @@ doubtful frames are listed in work/labels/review.csv for a human to check.
 Classes: 0 player, 1 goalie, 2 referee. The puck is left out for now: the
 teacher finds too few to learn from.
 
-Writes work/labels/draft/<frame>.json (kept and uncertain boxes, normalised
+Frames that already have a draft keep it (delete work/labels/draft/ to redo
+them all). Writes work/labels/draft/<frame>.json (kept and uncertain boxes, normalised
 x, y, w, h of the box centre/size, with confidence).
 """
 
@@ -94,6 +95,14 @@ def run(args, log):
         manifest = list(csv.DictReader(f))
     review = []
     for i, row in enumerate(manifest):
+        draft = os.path.join(out_dir, os.path.splitext(row['frame'])[0] + '.json')
+        if os.path.exists(draft):   # already labelled: keep it (Label Studio tasks may show it)
+            with open(draft) as f:
+                old = json.load(f)
+            review.append({'frame': row['frame'], 'game': row['game'], 'kind': row['kind'],
+                           'kept': len(old['kept']), 'uncertain': len(old['uncertain']),
+                           'dropped': len(old['dropped']), 'doubt': old['doubt']})
+            continue
         path = os.path.join(frames_dir, row['frame'])
         image = cv2.imread(path)
         result = teacher.predict(image, imgsz=1280, conf=MIN_CONF, device='mps', verbose=False)[0]
@@ -114,7 +123,7 @@ def run(args, log):
                 boxes['kept'].remove(b)
                 boxes['uncertain'].append(b)
         doubt = len(boxes['uncertain']) + 0.5 * len(boxes['dropped'])
-        with open(os.path.join(out_dir, os.path.splitext(row['frame'])[0] + '.json'), 'w') as f:
+        with open(draft, 'w') as f:
             json.dump({'frame': row['frame'], 'kept': boxes['kept'], 'uncertain': boxes['uncertain'],
                        'dropped': boxes['dropped'], 'doubt': doubt}, f)
         review.append({'frame': row['frame'], 'game': row['game'], 'kind': row['kind'],

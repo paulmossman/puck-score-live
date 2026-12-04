@@ -30,10 +30,14 @@ frame edge, when the corner is beyond it), and the box zooms from the other
 side.
 
 Faceoff: after the whistle, zoom out. Then watch for the faceoff getting
-ready: players gathering near a still official and stopping. Zoom in as that
-happens, centred on the official. Once they're set (or the official crouches
-to drop the puck), lock the framing until the puck drops; widen it if a player
-leaves it, but never zoom further in.
+ready: players gathering near a still official and stopping. By default
+(Settings.faceoff_zoom 'confident') it stays zoomed out until the faceoff is
+clearly about to happen: the official crouches, or at least four players are
+gathered at the official and all standing still for a couple of seconds. Then
+it zooms in, centred on the official, and locks the framing until the puck
+drops; widens it if a player leaves it, but never zooms further in; and lets
+go if the players start moving again. ('gradual', the earlier behaviour, zooms
+in step by step as the players gather.)
 
 Python 3.9 compatible: this runs inside the app.
 """
@@ -76,6 +80,17 @@ class Settings(object):
     leave_bodies = 1.5         # a locked player this far (body heights) outside it has left the faceoff
     crouch_ratio = 0.82        # official's height below this share of standing: crouching
     drop_hold = 1.0            # seconds to hold after the clock restarts
+    # How a stoppage zooms in:
+    #   'confident': stay on the full frame until the faceoff is clearly about to
+    #                happen (official crouching, or the players gathered and
+    #                standing still), then zoom in and hold.
+    #   'gradual':   the earlier behaviour: zoom in step by step as the players
+    #                gather (readiness), which moves around when they drift.
+    faceoff_zoom = 'confident'
+    confident_min_stoppage = 8.0   # seconds after the whistle before a faceoff can lock
+    confident_players = 4          # players gathered at the official...
+    confident_still_seconds = 2.0  # ... all standing still this long
+    confident_release = 1.5        # most locked players moving again this long: not a faceoff after all
     # Smoothing without look-ahead
     dwell = 1.0                # a new target must last this long
     dwell_widen = 0.4          # ... unless it's wider (players leaving the box)
@@ -264,6 +279,7 @@ class AutoZoom(object):
         self.locked = None
         self.locked_ids = set()
         self.ready_since = None
+        self.moving_since = None
         self.level = 1.0               # faceoff: how far to zoom in towards `raw` (0: full frame)
         self.tracker.reset()
         self.rink.reset()
@@ -472,8 +488,11 @@ class AutoZoom(object):
             if since_change < s.whistle_seconds:
                 self.locked = self.ready_since = None
                 return 'whistle', list(self.full)
+            confident = s.faceoff_zoom == 'confident'
             if self.locked is not None:
                 self._widen_lock(tracks, t)
+            if self.locked is not None and confident and self._lock_moving(tracks, t):
+                self.locked = self.ready_since = None
             if self.locked is not None:
                 return 'locked', list(self.locked)
             face = self._faceoff(tracks, t)
@@ -482,6 +501,8 @@ class AutoZoom(object):
                 self.level = 0.0
                 return 'faceoff', list(self.full)
             box, readiness, crouching, members = face
+            if confident:
+                return self._confident_faceoff(t, since_change, box, readiness, crouching, members)
             if readiness >= s.ready_lock:
                 if self.ready_since is None:
                     self.ready_since = t
@@ -500,6 +521,38 @@ class AutoZoom(object):
         if self.last_players is not None and t - self.last_players > s.idle_seconds:
             return 'play', list(self.full)
         return 'play', self._play_target(tracks, t)
+
+    def _confident_faceoff(self, t, since_change, box, readiness, crouching, members):
+        """faceoff_zoom 'confident': full frame until the faceoff is clearly
+        about to happen, then lock."""
+        s = self.s
+        self.level = 0.0
+        players = [tr for tr in members if tr.cls == PLAYER]
+        set_up = (len(players) >= s.confident_players and readiness >= s.ready_lock
+                  and all(tr.speed() < s.still_speed for tr in players))
+        if set_up:
+            if self.ready_since is None:
+                self.ready_since = t
+        else:
+            self.ready_since = None
+        ready = crouching or (self.ready_since is not None and t - self.ready_since >= s.confident_still_seconds)
+        if ready and since_change >= s.confident_min_stoppage and box[2] <= s.lock_max_w:
+            self.locked = self.locked_first = box
+            self.locked_ids = set(tr.id for tr in members)
+            self.moving_since = None
+            return 'locked', list(box)
+        return 'faceoff', box
+
+    def _lock_moving(self, tracks, t):
+        """Have most of the locked players (in view) been moving for a while?"""
+        mine = [tr for tr in tracks if tr.id in self.locked_ids and t - tr.seen < 0.3 and tr.cls == PLAYER]
+        moving = len(mine) >= 2 and sum(1 for tr in mine if tr.speed() >= self.s.still_speed) > len(mine) / 2
+        if not moving:
+            self.moving_since = None
+            return False
+        if self.moving_since is None:
+            self.moving_since = t
+        return t - self.moving_since >= self.s.confident_release
 
     # -- smoothing (without look-ahead) -----------------------------------------
     def _approach(self, current, target, scale):
@@ -575,7 +628,9 @@ class AutoZoom(object):
             self.tracker.update(detections, t)
         if t - self.still_since < s.still_seconds:
             # Not acting yet, but say what we'd frame (the look-ahead planner can use it).
-            _, self.raw = self._choose(t, clock_running)
+            chosen, self.raw = self._choose(t, clock_running)
+            if chosen == 'faceoff' and s.faceoff_zoom == 'confident':
+                self.raw = _lerp(self.full, self.raw, self.level)   # stopped play: don't zoom in yet
             self.mode = 'settling'
             return list(self.box), self.mode
 

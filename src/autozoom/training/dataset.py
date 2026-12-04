@@ -82,7 +82,9 @@ def run(args, train_games, test_games, log):
                 parts = line.split()
                 if parts and int(parts[0]) in HOCKEYAI_MAP:
                     lines.append(' '.join([str(HOCKEYAI_MAP[int(parts[0])])] + parts[1:5]))
-        os.symlink(os.path.abspath(image_path), os.path.join(out, 'images', 'train', 'shl_' + stem + '.jpg'))
+        link = os.path.join(out, 'images', 'train', 'shl_' + stem + '.jpg')
+        # (relative, so the data folder can be moved without breaking the links)
+        os.symlink(os.path.relpath(image_path, os.path.dirname(link)), link)
         with open(os.path.join(out, 'labels', 'train', 'shl_' + stem + '.txt'), 'w') as f:
             f.write('\n'.join(lines) + ('\n' if lines else ''))
         counts['train'] += 1

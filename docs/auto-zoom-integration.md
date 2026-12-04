@@ -2,9 +2,10 @@
 
 How to connect `src/autozoom/` (detector, auto-zoom logic, look-ahead
 planner) to the live stream in `src/app.py`. This assumes the app runs
-natively, without Docker (MediaMTX and FFmpeg on the host). Function names
-and line references are from `app.py` as of the `auto-zoom` branch. Check
-them again after rebasing onto the Docker-removal work.
+natively, without Docker (MediaMTX and FFmpeg on the host, started by
+`src/launcher.py`). Function names and line references are from `app.py` as
+of the `auto-zoom` branch after rebasing onto the Docker removal; line
+numbers drift, so search for the function names.
 
 ## What it should do
 
@@ -33,12 +34,12 @@ phone --RTMP--> MediaMTX --> overlay FFmpeg (run_ffmpeg) --+--> program feed (RT
                                                            +--> WebRTC preview (RTSP/Opus, full resolution)
 ```
 
-- `run_ffmpeg()` (~line 1904) builds the graph:
+- `run_ffmpeg()` (~line 1919) builds the graph:
   `overlay_video_filters('0:v', 'v_composited', ...)`, then
   `[v_composited]split=2[v_program_full][v_webrtc]`, then
   `program_scale_filter(...)` on the program branch only.
 - Live changes go over FFmpeg's stdin with `send_ffmpeg_stdin_command()`
-  (~line 1114): the `c` keystroke, then `target time command arg`. This
+  (~line 1130): the `c` keystroke, then `target time command arg`. This
   covers volume (mute), penalty-box `x`, message options and celebrate `y`.
 - Overlay text is written to `/tmp/overlay-*.txt` by `write_overlay_text()`
   and picked up by `drawtext ... reload=1`.
@@ -86,9 +87,15 @@ Each milestone works and can be checked on its own. With
    Pillow penalty-box measurements and the preview resolution exactly as they
    are now.
 2. Add a helper that turns a box `(cx, cy, w)` (frame fractions, as returned
-   by the auto-zoom) into even pixel values, clamped inside the frame. This is
-   the same as `_pixels()` in `training/render.py`. Then send
-   `crop@autozoom w …`, `h …`, `x …`, `y …` over stdin.
+   by the auto-zoom) into crop commands, clamped inside the frame, and send
+   them over stdin. Update every frame (the planner's 10 steps a second,
+   interpolated), not only when the plan changes: the commands are tiny, and
+   this costs next to no CPU. Whole-pixel crops (as `_pixels()` in
+   `training/render.py`) step visibly when the box drifts slowly, so crop
+   exactly, as `write_commands()` in `training/demo.py` does: a whole-pixel
+   `crop` just around the box, `scale` up so the box is the output size, then
+   a second `crop` at the box's exact position (`exact=1`, after
+   `format=yuv444p`, so odd offsets are kept).
 3. Add a temporary debug route (for example `POST /api/autozoom/crop`) to set
    a box by hand.
 
@@ -183,7 +190,7 @@ Check, with `ops sample-stream <file>` and the delay at 3 s:
    dropping out.
 
 Check: stream a recording that has an offline render
-(`training-data/work/renders/<game>.mp4`). The live framing should match
+(`src/autozoom/training/data/work/renders/<game>.mp4`). The live framing should match
 the render, allowing for the start time.
 
 ### 4. Game state: phases, and play stopped or running
@@ -214,7 +221,7 @@ the render, allowing for the start time.
 
 1. **Overheat and memory safeguard.** Watch the detection time per frame,
    and how far analysis lags behind the live stream. Also watch system
-   memory: `psutil` is the portable choice, but it's a new dependency. Turn
+   memory with `psutil` (already a dependency, used by `launcher.py`). Turn
    auto-zoom off when any of these hold:
    - detection takes over about 150 ms per frame for 10 s;
    - analysis falls more than 1 s behind;
@@ -223,11 +230,12 @@ the render, allowing for the start time.
    On turning off, ease out to the full frame through the planner, rather
    than cutting, and tell the UI. Don't turn back on by itself; the operator
    turns it on again.
-2. **The model file isn't in git.** `src/autozoom/models/*.onnx` is
-   ignored. If it's missing, auto-zoom is unavailable, and the UI says so and
-   how to get it. To be decided: download it on first use from a GitHub
-   Release asset, checked against a SHA-256 in the repo, or copy it in by
-   hand.
+2. **The model file isn't in git.** `src/autozoom/model.py` pins a GitHub
+   Release (`detector-v2`) and its SHA-256; `ensure_model()` downloads it into
+   the gitignored `src/autozoom/models/` if it isn't there. Call it at app
+   startup in a background thread, so the first game doesn't wait on it. If
+   the download fails (no internet at the rink), auto-zoom is unavailable,
+   and the UI says so.
 3. **UI** (`index.html`, `app.js`):
    - an auto-zoom on/off toggle with a keyboard shortcut;
    - the current mode (following play, faceoff, full frame, off);
@@ -251,13 +259,14 @@ the render, allowing for the start time.
 ### 6. Dependencies and docs
 
 - **App dependencies:** add `onnxruntime`, `numpy` and
-  `opencv-python-headless` (`src/autozoom/requirements.txt`), plus `psutil`
-  if used.
+  `opencv-python-headless` (`src/autozoom/requirements.txt`) to
+  `requirements.txt`. `ops up` already installs them into `.venv` for the
+  tests; `psutil` is already there.
 - **Training stays separate:** its venv (`.venv-autozoom`, with Ultralytics
   and PyTorch) is never loaded by the app.
-- **FFmpeg on the host:** it needs `drawtext` (libfreetype) for the
-  overlay. At least one Homebrew FFmpeg build has lacked it, so check this as
-  part of the Docker removal.
+- **FFmpeg on the host:** already handled by the Docker removal:
+  `launcher.py` finds Homebrew's keg-only `ffmpeg-full` and checks for
+  `drawtext`. The crop filter is in every build.
 - **Docs:** update `AGENTS.md` (architecture: tap, delay line, auto-zoom
   thread, delayed side effects) and the README (the feature, the delay, the
   config, getting the model).
@@ -277,6 +286,6 @@ the render, allowing for the start time.
 ## Not part of this work
 
 - Retraining the detector (label corrections in Label Studio, the larger
-  model). The app loads whatever `models/autozoom-detector.onnx` is present.
+  model). The app loads the version pinned in `model.py`.
 - Audio-file playback into the stream (the planned feature). It belongs in
   the same delayed-actions scheduler when it comes.

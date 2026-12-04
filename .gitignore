@@ -6,6 +6,14 @@ data/*
 sample*.mov
 *.pyc
 AGENTS.md
-training-data
 .venv-autozoom/
-src/autozoom/models/*.onnx
+
+# Auto-zoom training data and models: the folders are kept, but not their contents.
+/src/autozoom/training/data/*
+!/src/autozoom/training/data/raw/
+!/src/autozoom/training/data/youtube/
+!/src/autozoom/training/data/work/
+/src/autozoom/training/data/*/*
+!/src/autozoom/training/data/*/.gitkeep
+# Downloaded detector models, any version (src/autozoom/model.py).
+/src/autozoom/models/

@@ -3,15 +3,13 @@
 export: the N most doubtful frames (work/labels/review.csv) become Label Studio
         tasks with the draft boxes pre-filled: kept boxes as their class,
         uncertain ones as "unsure" so they stand out. Writes
-        work/review/tasks.json and work/review/label-config.xml.
+        work/review/tasks.json and work/review/label-config.xml. --games and
+        --out make a separate task file for adding games to the project.
 import: a Label Studio JSON export -> work/labels/corrected/<frame>.json.
         "unsure" boxes left in are treated as uncertain (greyed out in training).
 
-Label Studio serves the images from work/frames as local files: start it with
-    LABEL_STUDIO_LOCAL_FILES_SERVING_ENABLED=true \
-    LABEL_STUDIO_LOCAL_FILES_DOCUMENT_ROOT=<absolute path to training-data/work> label-studio
-and add a "Local files" storage with path <...>/work/frames (don't sync it:
-the tasks file already points at the images).
+Label Studio serves the images from work/frames as local files. How to start
+it (label-studio.compose.yml) and what to do in it: src/autozoom/LABELLING.md.
 """
 
 import csv
@@ -41,10 +39,10 @@ def _region(box, label, width=1920, height=1080):
                       'height': h * 100, 'rotation': 0, 'rectanglelabels': [label]}}
 
 
-def export(data, count, log):
+def export(data, count, log, games=None, out_name='tasks.json'):
     work = os.path.join(data, 'work')
     with open(os.path.join(work, 'labels', 'review.csv')) as f:
-        rows = list(csv.DictReader(f))[:count]
+        rows = [r for r in csv.DictReader(f) if not games or r['game'] in games][:count]
     tasks = []
     for row in rows:
         stem = os.path.splitext(row['frame'])[0]
@@ -56,7 +54,7 @@ def export(data, count, log):
                       'predictions': [{'model_version': 'draft', 'result': result}]})
     out = os.path.join(work, 'review')
     os.makedirs(out, exist_ok=True)
-    with open(os.path.join(out, 'tasks.json'), 'w') as f:
+    with open(os.path.join(out, out_name), 'w') as f:
         json.dump(tasks, f)
     with open(os.path.join(out, 'label-config.xml'), 'w') as f:
         f.write(CONFIG)

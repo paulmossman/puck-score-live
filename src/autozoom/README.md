@@ -6,8 +6,8 @@ the phone pans.
 
 ## Runtime (what the live feature uses)
 
-- `detector.py`: finds players, goalies and referees with the ONNX model in
-  `models/autozoom-detector.onnx`, using ONNX Runtime. Hardware acceleration
+- `detector.py`: finds players, goalies and referees with the ONNX model,
+  using ONNX Runtime. Hardware acceleration
   is picked automatically (CoreML on macOS, CUDA, DirectML on Windows), with
   the CPU as the fallback; `AUTOZOOM_PROVIDERS=cpu` forces the CPU.
 - `zoom.py`: the auto-zoom logic: what to frame. Given a small frame (for
@@ -23,8 +23,14 @@ the phone pans.
   an easy zoom-out before the phone pans, and the faceoff framing held until
   the puck drops. Without a delay, `zoom.py` smooths on its own.
 
-The model file isn't in git (`models/*.onnx` is ignored). Train it (below) and
-copy `training-data/work/models/autozoom-detector.onnx` to `models/`.
+- `model.py`: which model version is used. It's pinned (`MODEL_TAG`, now
+  `detector-v2`) to a GitHub Release of this repo, and downloaded into
+  `models/<tag>.onnx` the first time it's needed, checked against the pinned
+  SHA-256. `models/` is gitignored, so no version of the model is committed.
+
+A new model (trained below) is tried with `--model` on `render` or `clips`.
+To ship it, publish it as the next `detector-v<N>` Release (asset
+`autozoom-detector.onnx`) and update `MODEL_TAG` and `MODEL_SHA256`.
 
 Dependencies: `requirements.txt` (numpy, opencv-python-headless, onnxruntime).
 The live app sends the crop box to FFmpeg's `crop` filter over stdin, before
@@ -40,11 +46,11 @@ environment, with Ultralytics (AGPL-3.0) and PyTorch:
 
 and Tesseract (`brew install tesseract`) for reading the overlay clock.
 
-Data goes in `training-data/` (or `--data DIR`): `raw/<game>.MOV` (the
-phone's own recording) and `youtube/<game>.mp4` (the same game's stream, with
-the overlay), with matching names. Everything generated goes in
-`training-data/work/`. It contains pictures of people (players are often
-minors, and spectators): keep it out of git and don't share it.
+Data goes in `src/autozoom/training/data/` (or `--data DIR`): `raw/<game>.MOV`
+(the phone's own recording) and `youtube/<game>.mp4` (the same game's stream,
+with the overlay), with matching names. Everything generated goes in
+`data/work/`. Only the folders are in git; their contents are ignored, because
+they show people (players are often minors, and spectators). Don't share them.
 
     M=".venv-autozoom/bin/python -m src.autozoom.training"
     $M timeline          # clock running/stopped and phase, from the overlay
@@ -67,7 +73,15 @@ the current auto-zoom (`--lookahead 3` by default) and writes
 the left and the new one on the right. Add new feedback moments to the list,
 so every change is checked against all of them.
 
+### Demo video
+
+`demo` shows a recording with auto-zoom: the raw video on top and the
+auto-zoomed video below, with play stops and starts from a text file. See
+[training/DEMO.md](training/DEMO.md).
+
 ### Correcting labels
+
+Step by step, with Label Studio: [LABELLING.md](LABELLING.md).
 
 `prelabel` writes draft labels to `work/labels/draft/` and lists the frames it
 was least sure about in `work/labels/review.csv`. Corrected labels go in
