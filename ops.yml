@@ -32,3 +32,5 @@ actions:
     command: .venv/bin/python3 -m src.scoresheets
   sample-stream:
     command: .venv/bin/python3 src/launcher.py sample-stream
+  ffplay-incoming:
+    command: ffplay -fflags nobuffer -flags low_delay rtsp://localhost:8554/psl
