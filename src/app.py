@@ -204,8 +204,6 @@ relay_ffmpeg_process = None
 relay_metrics_session_id = None
 process_lock = threading.Lock()
 relay_metrics_lock = threading.Lock()
-metrics_retention_seconds = 7 * 24 * 60 * 60
-metrics_last_pruned_at = 0
 metrics_database_initialized = False
 metrics_database_lock = threading.Lock()
 publish_start_generation = 0
@@ -259,8 +257,18 @@ google_oauth_scopes = [
     'https://www.googleapis.com/auth/youtube.force-ssl',
 ]
 google_oauth_state_key = 'youtube_oauth_state'
+# Shared by every game, so YouTube stays signed in.
 google_token_path = os.path.join(app_data_dir, 'youtube-oauth-token.json')
-runtime_youtube_destination_path = os.path.join(app_data_dir, 'youtube-active-destination.json')
+# Everything else for this run goes in data/<YYYY-MM-DD>-<config file name>/,
+# chosen at start and kept afterwards. Restarting with the same config on the
+# same day reuses it as-is. The launcher chooses it (session_data_dir() in
+# launcher.py), so the directory it prints is the one used here.
+session_data_dir = os.getenv('APP_SESSION_DATA_DIR') or os.path.join(
+    app_data_dir,
+    f"{time.strftime('%Y-%m-%d')}-{os.path.splitext(os.path.basename(config_filename))[0]}",
+)
+runtime_youtube_destination_path = os.path.join(session_data_dir, 'youtube-active-destination.json')
+metrics_database_path = os.path.join(session_data_dir, 'stream-metrics.sqlite3')
 google_client_secret_paths = [
     os.path.join(config_dir, 'google_oauth_client_secret.json'),
     os.path.join(config_dir, 'client_secret.json'),
@@ -417,6 +425,9 @@ ffmpeg_stdin_lock = threading.Lock()
 def ensure_app_data_dir():
     os.makedirs(app_data_dir, exist_ok=True)
 
+def ensure_session_data_dir():
+    os.makedirs(session_data_dir, exist_ok=True)
+
 def cleanup_ffmpeg():
     global ffmpeg_process, ffmpeg_ready
     ffmpeg_process = None
@@ -546,8 +557,8 @@ def initialize_metrics_database():
     with metrics_database_lock:
         if metrics_database_initialized:
             return
-        ensure_app_data_dir()
-        with sqlite3.connect(os.path.join(app_data_dir, 'stream-metrics.sqlite3'), timeout=5) as connection:
+        ensure_session_data_dir()
+        with sqlite3.connect(metrics_database_path, timeout=5) as connection:
             connection.execute('''
                 CREATE TABLE IF NOT EXISTS relay_metrics (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -567,7 +578,6 @@ def initialize_metrics_database():
         metrics_database_initialized = True
 
 def store_relay_metric(session_id, progress, previous_sample):
-    global metrics_last_pruned_at
     now = time.time()
     out_time_seconds = parse_ffmpeg_time(progress.get('out_time'))
     if out_time_seconds is None:
@@ -593,21 +603,14 @@ def store_relay_metric(session_id, progress, previous_sample):
 
     with relay_metrics_lock:
         broadcast_id = runtime_youtube_destination.get('broadcast_id')
-    database_path = os.path.join(app_data_dir, 'stream-metrics.sqlite3')
     initialize_metrics_database()
-    with sqlite3.connect(database_path, timeout=5) as connection:
+    with sqlite3.connect(metrics_database_path, timeout=5) as connection:
         connection.execute(
             '''INSERT INTO relay_metrics
                (timestamp, session_id, broadcast_id, out_time_seconds, total_size_bytes, speed, ffmpeg_bitrate_kbps, send_mbps)
                VALUES (?, ?, ?, ?, ?, ?, ?, ?)''',
             (now, session_id, broadcast_id, out_time_seconds, total_size_bytes, speed, bitrate_kbps, send_mbps),
         )
-        if now - metrics_last_pruned_at >= 300:
-            connection.execute(
-                'DELETE FROM relay_metrics WHERE timestamp < ?',
-                (now - metrics_retention_seconds,),
-            )
-            metrics_last_pruned_at = now
 
     return {
         'timestamp': now,
@@ -1285,7 +1288,7 @@ def current_upstream_output_url():
     return build_rtmp_url(output_base, runtime_youtube_destination.get('stream_key') or '')
 
 def save_runtime_youtube_destination():
-    ensure_app_data_dir()
+    ensure_session_data_dir()
     with open(runtime_youtube_destination_path, 'w', encoding='utf-8') as f:
         json.dump(runtime_youtube_destination, f, indent=4)
         f.write('\n')
@@ -2668,7 +2671,7 @@ def stream_metrics():
     try:
         initialize_metrics_database()
         cutoff = time.time() - (duration_minutes * 60)
-        with sqlite3.connect(os.path.join(app_data_dir, 'stream-metrics.sqlite3'), timeout=5) as connection:
+        with sqlite3.connect(metrics_database_path, timeout=5) as connection:
             if not session_id:
                 latest_session = connection.execute(
                     '''SELECT session_id FROM relay_metrics
@@ -2898,7 +2901,8 @@ def handle_update_overlay(data):
     emit('state_updated', updated_state, broadcast=True)
 
 if __name__ == '__main__':
-    ensure_app_data_dir()
+    ensure_session_data_dir()
+    print(f"Data directory: {session_data_dir}", flush=True)
     load_runtime_youtube_destination()
     write_overlay_text()
     threading.Thread(target=monitor_stream, daemon=True).start()

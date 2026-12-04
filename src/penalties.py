@@ -49,6 +49,9 @@ class Penalty:
     remaining_seconds: float
     status: PenaltyStatus
     segments_remaining: int = 1
+    # False until the game clock has run with this penalty counting down, so
+    # a game clock adjustment before play resumes leaves it at full time.
+    started: bool = False
 
 
 class PenaltyStateMachine:
@@ -114,6 +117,7 @@ class PenaltyStateMachine:
                 break
             step = min(remaining, min(p.remaining_seconds for p in active))
             for penalty in active:
+                penalty.started = True
                 penalty.remaining_seconds = max(0.0, penalty.remaining_seconds - step)
                 if penalty.remaining_seconds == 0:
                     penalty.status = PenaltyStatus.SERVED
@@ -191,10 +195,20 @@ class PenaltyStateMachine:
         penalty.duration_seconds = float(DEFAULT_DURATIONS[normalized_kind])
         penalty.remaining_seconds = penalty.duration_seconds
         penalty.segments_remaining = 2 if normalized_kind is PenaltyType.DOUBLE_MINOR else 1
+        penalty.started = False
         return penalty
 
     def adjust_remaining_seconds(self, seconds_delta: float) -> None:
-        active_penalties = [p for p in self.penalties if p.status is PenaltyStatus.ACTIVE]
+        """Follow a game clock adjustment, for penalties already counting down.
+
+        A penalty that hasn't started (assessed while the clock was stopped)
+        keeps its full time: the operator is fixing the game clock before play
+        resumes, so a minor still starts at 2:00, not 2:01 or 1:59.
+        """
+        active_penalties = [
+            p for p in self.penalties
+            if p.status is PenaltyStatus.ACTIVE and p.started
+        ]
         for penalty in active_penalties:
             self.set_remaining_seconds(
                 penalty.id, max(0, penalty.remaining_seconds + seconds_delta)

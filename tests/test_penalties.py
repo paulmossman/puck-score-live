@@ -188,19 +188,53 @@ class PenaltyStateMachineTests(unittest.TestCase):
             PenaltyAssessment(Team.AWAY, "A2"),
             PenaltyAssessment(Team.AWAY, "A3"),
         ])
+        game.advance(10)
 
         game.adjust_remaining_seconds(1)
 
-        self.assertEqual(active.remaining_seconds, 121)
+        self.assertEqual(active.remaining_seconds, 111)
         self.assertEqual(queued.remaining_seconds, 120)
+
+    def test_game_clock_adjustment_leaves_penalty_not_yet_started(self):
+        game = PenaltyStateMachine()
+        minor = game.assess_penalty(Team.AWAY, "A1")
+        major = game.assess_penalty(Team.HOME, "H1", PenaltyType.MAJOR)
+
+        game.adjust_remaining_seconds(1)
+        game.adjust_remaining_seconds(-2)
+
+        self.assertEqual(minor.remaining_seconds, 120)
+        self.assertEqual(major.remaining_seconds, 300)
+
+    def test_game_clock_adjustment_changes_penalty_once_started(self):
+        game = PenaltyStateMachine()
+        started = game.assess_penalty(Team.AWAY, "A1")
+        game.advance(1)
+        not_started = game.assess_penalty(Team.HOME, "H1")
+
+        game.adjust_remaining_seconds(-1)
+
+        self.assertEqual(started.remaining_seconds, 118)
+        self.assertEqual(not_started.remaining_seconds, 120)
+
+    def test_changing_penalty_kind_restarts_it(self):
+        game = PenaltyStateMachine()
+        penalty = game.assess_penalty(Team.AWAY, "A1")
+        game.advance(1)
+
+        game.set_penalty_kind(penalty.id, PenaltyType.DOUBLE_MINOR)
+        game.adjust_remaining_seconds(1)
+
+        self.assertEqual(penalty.remaining_seconds, 240)
 
     def test_clock_adjustment_does_not_adjust_newly_activated_queue(self):
         game = PenaltyStateMachine()
         active, _, queued = game.assess_penalties([
-            PenaltyAssessment(Team.AWAY, "A1", duration_seconds=1),
+            PenaltyAssessment(Team.AWAY, "A1", duration_seconds=2),
             PenaltyAssessment(Team.AWAY, "A2", duration_seconds=20),
             PenaltyAssessment(Team.AWAY, "A3", duration_seconds=30),
         ])
+        game.advance(1)
 
         game.adjust_remaining_seconds(-1)
 
