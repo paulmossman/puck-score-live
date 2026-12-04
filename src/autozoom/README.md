@@ -32,9 +32,15 @@ A new model (trained below) is tried with `--model` on `render` or `clips`.
 To ship it, publish it as the next `detector-v<N>` Release (asset
 `autozoom-detector.onnx`) and update `MODEL_TAG` and `MODEL_SHA256`.
 
-Dependencies: `requirements.txt` (numpy, opencv-python-headless, onnxruntime).
-The live app sends the crop box to FFmpeg's `crop` filter over stdin, before
-the overlay is drawn, so the scoreboard doesn't zoom.
+- `live.py`: running it in the app (`src/app.py`): the delay line, the
+  analysis loop (`AnalysisRunner`), the crop commands sent to FFmpeg's `zmq`
+  filter (`CropSender`), the safeguards that turn it off, and the scheduler
+  that delays overlay changes to match the stream. The crop comes before the
+  overlay is drawn, so the scoreboard doesn't zoom. Setup and config: the
+  `auto_zoom` entry in the main README.
+
+Dependencies: the app's `requirements.txt` (numpy, opencv-python-headless,
+onnxruntime, pyzmq).
 
 ## Training (offline)
 

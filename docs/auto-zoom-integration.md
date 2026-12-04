@@ -1,5 +1,15 @@
 # Wiring auto-zoom into the app
 
+> **Status:** done. This was the plan; the code (`src/autozoom/live.py` and
+> the auto-zoom functions in `src/app.py`) and AGENTS.md describe what was
+> built. Differences from the plan: crop commands go to FFmpeg's `zmq` filter
+> (stdin only takes about ten commands a second, too few for the exact crop),
+> timed by when each analysis frame was read rather than by PTS; there's no
+> `auto_zoom.enabled` (the per-phase settings decide) or `overlay_lead_sec`;
+> run-time phases have no whistle/puck-drop controls yet, so play state is
+> unknown there; and turning auto-zoom off eases out to the full frame at
+> once rather than after the delay.
+
 How to connect `src/autozoom/` (detector, auto-zoom logic, look-ahead
 planner) to the live stream in `src/app.py`. This assumes the app runs
 natively, without Docker (MediaMTX and FFmpeg on the host, started by

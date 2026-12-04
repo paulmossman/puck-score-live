@@ -1225,6 +1225,31 @@
             flex: 1 1 auto;
         }
 
+        .auto-zoom-controls {
+            grid-column: 1 / -1;
+        }
+
+        .auto-zoom-row {
+            min-height: 0;
+            padding: 8px 10px;
+        }
+
+        .auto-zoom-row .option-main {
+            flex: 0 0 auto;
+        }
+
+        .auto-zoom-status {
+            flex: 1 1 auto;
+            text-align: right;
+            font-size: 0.85rem;
+            opacity: 0.8;
+        }
+
+        .auto-zoom-status.is-warning {
+            color: #f0b429;
+            opacity: 1;
+        }
+
         .mute-delay {
             display: flex;
             align-items: center;
@@ -1482,6 +1507,16 @@
                                 <input type="number" id="mute-on-stop-delay" min="0" step="1" value="0" inputmode="decimal">
                             </label>
                             <button type="button" id="mute-toggle-button" class="mute-button is-hidden">Un-mute</button>
+                        </div>
+                    </div>
+                    <div class="field-block auto-zoom-controls">
+                        <div class="field-label">Camera</div>
+                        <div class="option-row auto-zoom-row">
+                            <label class="option-main" for="auto-zoom" title="Crop the picture to follow the play. Each phase change sets it to the phase's auto_zoom setting.">
+                                <input type="checkbox" id="auto-zoom">
+                                <span>Auto-zoom</span>
+                            </label>
+                            <span id="auto-zoom-status" class="auto-zoom-status"></span>
                         </div>
                     </div>
                     </div>

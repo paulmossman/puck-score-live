@@ -32,6 +32,17 @@ teams:
   - name: Bears
     full_name: Boston Bears
 
+# Auto-zoom: frames the play by cropping the picture, in the phases with
+# `auto_zoom: true` (default: false). The UI's Auto-zoom checkbox turns it on
+# or off at any time, and each phase change sets it back to the phase's setting.
+# If any phase has it, the stream (YouTube and the preview) is delayed by
+# delay_sec, so the auto-zoom can see what's coming before it frames each moment.
+# The model downloads from GitHub the first time (src/autozoom/model.py).
+auto_zoom:
+  delay_sec: 3  # 1.5 to 10. Applies from the next stream start.
+  max_memory_percent: 75  # Auto-zoom turns itself off above this system memory use.
+  providers: auto  # auto (CoreML, CUDA or DirectML if there is one) or cpu.
+
 phases:
   - name: Warmup
     duration: '0:02'
@@ -39,11 +50,13 @@ phases:
     run_time: true
     mute_on_stop: false
   - name: Period 1
+    auto_zoom: true
     duration: '0:05'
     start_muted: true
     run_time: false
     mute_on_stop: true
   - name: Period 2
+    auto_zoom: true
     duration: '0:03'
     start_muted: true
     run_time: false
@@ -51,6 +64,7 @@ phases:
   - name: Flood
     start_muted: true
   - name: Period 3
+    auto_zoom: true
     duration: '0:03'
     start_muted: true
     run_time: false
@@ -59,6 +73,7 @@ phases:
   - name: Final
     start_muted: false
   - name: OT
+    auto_zoom: true
     duration: '0:04'
     start_muted: true
     run_time: false

@@ -8,6 +8,7 @@ import wave
 import time
 import tempfile
 import uuid
+import importlib.util
 from datetime import datetime, timezone
 import urllib.error
 import urllib.parse
@@ -26,6 +27,7 @@ from penalties import PenaltyStateMachine, PenaltyType, Team
 from scoresheets import GoalOverrides, GameNotStarted, GoalChangeKind, ManualGoals, ScoresheetError, is_mock_game, open_feed, player_text
 from goal_captions import Teams
 from upload_speed_test import AlreadyRunning, UnknownServer, UploadSpeedTest
+from autozoom import live as autozoom_live
 
 # config/ and data/ are in the repository, beside src/.
 repo_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -66,9 +68,33 @@ def phase_duration(phase_name):
         return ''
     return normalize_clock_value(phase['duration'])
 
+# Auto-zoom (src/autozoom/) is on in the phases with `auto_zoom: true`, and
+# the UI can turn it on or off at any time; each phase change sets it back to
+# the phase's setting. With no phase set, nothing about the stream changes.
+# With any, the outgoing stream is delayed by delay_sec, so the auto-zoom can
+# look ahead, and auto-zoom is available in every phase.
+auto_zoom_config = config.get('auto_zoom') if isinstance(config.get('auto_zoom'), dict) else {}
+
+def auto_zoom_number(key, default, low, high):
+    try:
+        return min(max(float(auto_zoom_config.get(key, default)), low), high)
+    except (TypeError, ValueError):
+        return default
+
+auto_zoom_delay_sec = auto_zoom_number('delay_sec', 3.0, 1.5, 10.0)
+auto_zoom_max_memory_percent = auto_zoom_number('max_memory_percent', 75.0, 10.0, 100.0)
+auto_zoom_providers = str(auto_zoom_config.get('providers') or 'auto').lower()
+auto_zoom_phase_names = [phase['name'] for phase in phase_configurations if phase.get('auto_zoom') is True]
+
+def phase_auto_zoom(phase_name):
+    return (phase_configuration(phase_name) or {}).get('auto_zoom') is True
+
 def apply_phase_defaults(phase_name):
     phase = phase_configuration(phase_name) or {}
     state['phase'] = phase_name
+    state['auto_zoom_active'] = phase_auto_zoom(phase_name)
+    if state['auto_zoom_active']:
+        auto_zoom_status['reason'] = None
     state['time'] = phase_duration(phase_name)
     state['clock_mode'] = 'run_time' if phase.get('run_time', False) else 'stop_time'
     state['mute_on_stop'] = phase.get('mute_on_stop', True)
@@ -112,6 +138,9 @@ state = {
     'time': str(initial_phase_configuration.get('duration') or ''),
     'mute': initial_phase_configuration.get('start_muted', False),
     'mute_on_stop': initial_phase_configuration.get('mute_on_stop', True),
+    # Whether auto-zoom is turned on (the UI checkbox), from the phase config.
+    # It only zooms if it's also available (auto_zoom_status).
+    'auto_zoom_active': phase_auto_zoom(initial_phase_name),
     'incoming_audio_db': None,
     'incoming_audio_label': 'Waiting for stream',
     'incoming_audio_active': False,
@@ -421,6 +450,45 @@ overlay_goal_filter = 'drawtext@goal'
 sent_celebrate_y = None
 overlay_fonts = {}
 ffmpeg_stdin_lock = threading.Lock()
+overlay_text_paths = {
+    'left': overlay_left_text_path,
+    'right': overlay_right_text_path,
+    'left_penalty': overlay_left_penalty_text_path,
+    'right_penalty': overlay_right_penalty_text_path,
+    'phase': overlay_phase_text_path,
+    'time': overlay_time_text_path,
+    'mute': overlay_mute_text_path,
+    'celebrate': overlay_celebrate_text_path,
+    'message': overlay_message_text_path,
+    'message_bold': overlay_message_bold_text_path,
+    'goal': overlay_goal_text_path,
+}
+# The "Show video" off preview has its own files: it shows the overlay as it is
+# now, while the stream's files may be a few seconds behind (stream_delay_sec).
+overlay_preview_text_paths = {
+    key: path.replace('/tmp/overlay-', '/tmp/overlay-preview-') for key, path in overlay_text_paths.items()
+}
+
+# Auto-zoom (see auto_zoom_config, and src/autozoom/live.py for the pipeline).
+auto_zoom_status = {
+    'supported': False,   # the Python packages and FFmpeg's zmq filter are there (checked at startup)
+    'loading': False,     # the model is loading
+    'available': False,   # ... and has loaded: auto-zoom can run
+    'problem': None,      # why it can't run at all
+    'reason': None,       # why it turned itself off
+    'mode': None,         # what it's doing (live.MODE_LABELS), while the analysis runs
+    'detect_ms': None,    # how long a detection takes
+    'provider': None,     # the hardware the detector runs on
+}
+auto_zoom_detector = None
+# The running stream's tap, delay line, crop sender and analysis, or None.
+auto_zoom_pipeline = None
+# Overlay and audio changes reach the stream this much later, with the picture
+# they go with: the auto-zoom delay while its pipeline runs, else 0. Changes
+# still waiting when the stream stops are dropped (stream_generation).
+stream_delay_sec = 0.0
+stream_generation = 0
+stream_scheduler = autozoom_live.StreamScheduler(log=lambda message: print(message, flush=True))
 
 def ensure_app_data_dir():
     os.makedirs(app_data_dir, exist_ok=True)
@@ -430,6 +498,7 @@ def ensure_session_data_dir():
 
 def cleanup_ffmpeg():
     global ffmpeg_process, ffmpeg_ready
+    stop_auto_zoom_pipeline()
     ffmpeg_process = None
     ffmpeg_ready = False
     set_incoming_video_format(None, None)
@@ -450,6 +519,7 @@ def stop_process(process):
 
 def stop_ffmpeg():
     global ffmpeg_process, relay_ffmpeg_process
+    stop_auto_zoom_pipeline()
     stop_process(relay_ffmpeg_process)
     relay_ffmpeg_process = None
     stop_process(ffmpeg_process)
@@ -832,10 +902,10 @@ def penalty_x_expressions(overlay_text, layout):
         'right': f"(w-{layout['margin'] + right_width}+(w+{time_width})/2)/2-tw/2",
     }
 
-def sync_penalty_overlay_positions(overlay_text):
+def sync_penalty_overlay_positions(expressions):
     if not is_ffmpeg_running() or not ffmpeg_ready:
         return
-    for side, expression in penalty_x_expressions(overlay_text, overlay_layout(incoming_video_resolution)).items():
+    for side, expression in expressions.items():
         if sent_penalty_x_expressions.get(side) == expression:
             continue
         if send_ffmpeg_stdin_command(f'{overlay_penalty_filters[side]} -1 x {expression}'):
@@ -896,10 +966,10 @@ def message_filter_options(layout):
         'borderw': str(0 if background else layout['message_outline']),
     }
 
-def sync_message_options():
+def sync_message_options(options):
     if not is_ffmpeg_running() or not ffmpeg_ready:
         return
-    for option, value in message_filter_options(overlay_layout(incoming_video_resolution)).items():
+    for option, value in options.items():
         if sent_message_options.get(option) == value:
             continue
         if all(send_ffmpeg_stdin_command(f'{target} -1 {option} {value}') for target in overlay_message_filters):
@@ -915,42 +985,57 @@ def celebrate_y_expression(layout):
         return f"h-th-{layout['margin'] + layout['small_font'] + 3 * layout['box_border']}"
     return str(layout['margin'] + layout['time_font'] + 3 * layout['box_border'])
 
-def sync_celebrate_position():
+def sync_celebrate_position(expression):
     global sent_celebrate_y
     if not is_ffmpeg_running() or not ffmpeg_ready:
         return
-    expression = celebrate_y_expression(overlay_layout(incoming_video_resolution))
     if sent_celebrate_y == expression:
         return
     if all(send_ffmpeg_stdin_command(f'{target} -1 y {expression}')
            for target in (overlay_celebrate_filter, overlay_goal_filter)):
         sent_celebrate_y = expression
 
+def in_stream(action, *args):
+    # Runs an overlay or audio change when the picture it goes with reaches
+    # the stream: now, or stream_delay_sec later while auto-zoom delays it.
+    if stream_delay_sec > 0:
+        stream_scheduler.call_later(stream_delay_sec, run_in_stream, stream_generation, action, args)
+    else:
+        action(*args)
+
+def run_in_stream(generation, action, args):
+    if generation == stream_generation:
+        action(*args)
+
+def write_overlay_files(paths, overlay_text):
+    for key, path in paths.items():
+        write_text_file(path, overlay_text[key])
+
 def write_overlay_text(force=False):
+    # Updates the stream's overlay to the current state (in_stream). Returns
+    # whether the text changed.
     global last_overlay_signature
     overlay_text = current_overlay_text()
     current_signature = overlay_signature(overlay_text)
-    sync_penalty_overlay_positions(overlay_text)
-    sync_message_options()
-    sync_celebrate_position()
-
-    if not force and current_signature == last_overlay_signature:
-        return False
-
-    write_text_file(overlay_left_text_path, overlay_text['left'])
-    write_text_file(overlay_right_text_path, overlay_text['right'])
-    write_text_file(overlay_left_penalty_text_path, overlay_text['left_penalty'])
-    write_text_file(overlay_right_penalty_text_path, overlay_text['right_penalty'])
-    write_text_file(overlay_phase_text_path, overlay_text['phase'])
-    write_text_file(overlay_time_text_path, overlay_text['time'])
-    write_text_file(overlay_mute_text_path, overlay_text['mute'])
-    write_text_file(overlay_celebrate_text_path, overlay_text['celebrate'])
-    write_text_file(overlay_message_text_path, overlay_text['message'])
-    write_text_file(overlay_message_bold_text_path, overlay_text['message_bold'])
-    write_text_file(overlay_goal_text_path, overlay_text['goal'])
+    layout = overlay_layout(incoming_video_resolution)
+    changed = force or current_signature != last_overlay_signature
     last_overlay_signature = current_signature
-    print("Overlay text updated", flush=True)
-    return True
+    in_stream(
+        apply_overlay,
+        overlay_text if changed else None,
+        penalty_x_expressions(overlay_text, layout),
+        message_filter_options(layout),
+        celebrate_y_expression(layout),
+    )
+    return changed
+
+def apply_overlay(overlay_text, penalty_x, message_options, celebrate_y):
+    sync_penalty_overlay_positions(penalty_x)
+    sync_message_options(message_options)
+    sync_celebrate_position(celebrate_y)
+    if overlay_text is not None:
+        write_overlay_files(overlay_text_paths, overlay_text)
+        print("Overlay text updated", flush=True)
 
 def current_state_payload():
     payload = dict(state)
@@ -972,6 +1057,7 @@ def current_state_payload():
         for penalty in penalty_game.active_penalties()
     ]
     payload['phase_has_duration'] = phase_has_duration(state['phase'])
+    payload['auto_zoom'] = current_auto_zoom_payload()
     payload['scoresheet'] = current_scoresheet_payload()
     relay_running = is_relay_ffmpeg_running()
     payload['stream_quality'] = {
@@ -1117,6 +1203,9 @@ def clear_celebrate_text(generation):
         celebrate_text = ''
     write_overlay_text()
 
+def start_celebrate_audio(generation):
+    threading.Thread(target=play_celebrate_audio, args=(generation,), daemon=True).start()
+
 def celebrate_goal(team_name):
     global celebrate_text, celebrate_generation
     with state_lock:
@@ -1124,7 +1213,7 @@ def celebrate_goal(team_name):
         generation = celebrate_generation
         celebrate_text = f'{team_name} Goal!'
     write_overlay_text()
-    threading.Thread(target=play_celebrate_audio, args=(generation,), daemon=True).start()
+    in_stream(start_celebrate_audio, generation)
     timer = threading.Timer(celebrate_text_seconds, clear_celebrate_text, args=(generation,))
     timer.daemon = True
     timer.start()
@@ -1151,6 +1240,9 @@ def send_ffmpeg_stdin_command(command):
 
 def update_live_volume():
     command = f'{audio_control_target} -1 volume {current_volume_level()}'
+    if stream_delay_sec > 0:
+        in_stream(send_ffmpeg_stdin_command, command)
+        return True
     return send_ffmpeg_stdin_command(command)
 
 def sync_mute_state(previous_mute):
@@ -1834,10 +1926,11 @@ def start_relay_ffmpeg():
         with relay_metrics_lock:
             relay_metrics_session_id = None
 
-def overlay_video_filters(input_label, output_label, penalty_x, message_options, celebrate_y, layout):
+def overlay_video_filters(input_label, output_label, penalty_x, message_options, celebrate_y, layout, text_paths=None):
     # The single definition of the overlay. Used for the live stream and for
     # the UI's "Show video" off preview (render_overlay_preview_jpeg), so the
     # two always look identical.
+    paths = text_paths or overlay_text_paths
     box = f"box=1:boxcolor=black@0.69:boxborderw={layout['box_border']}"
     margin = layout['margin']
     # expansion=none so a typed "%" is shown as-is rather than parsed.
@@ -1846,25 +1939,26 @@ def overlay_video_filters(input_label, output_label, penalty_x, message_options,
         + [f'{option}={value}' for option, value in message_options.items()]
     )
     return [
-        f"[{input_label}]drawtext=fontfile={primary_font_path}:textfile={overlay_left_text_path}:reload=1:fontcolor=white:fontsize={layout['team_font']}:{box}:x={margin}:y={margin}[v_left]",
-        f"[v_left]drawtext=fontfile={primary_font_path}:textfile={overlay_right_text_path}:reload=1:fontcolor=white:fontsize={layout['team_font']}:{box}:x=w-tw-{margin}:y={margin}[v_right]",
-        f"[v_right]drawtext=fontfile={primary_font_path}:textfile={overlay_time_text_path}:reload=1:fontcolor=white:fontsize={layout['time_font']}:{box}:x=(w-tw)/2:y={margin}[v_time]",
-        f"[v_time]drawtext=fontfile={primary_font_path}:textfile={overlay_phase_text_path}:reload=1:fontcolor=white:fontsize={layout['small_font']}:{box}:x={margin}:y=h-th-{margin}[v_phase]",
-        f"[v_phase]{overlay_penalty_filters['left']}=fontfile={primary_font_path}:textfile={overlay_left_penalty_text_path}:reload=1:fontcolor=white:fontsize={layout['small_font']}:{box}:x={penalty_x['left']}:y={margin}[v_left_penalty]",
-        f"[v_left_penalty]{overlay_penalty_filters['right']}=fontfile={primary_font_path}:textfile={overlay_right_penalty_text_path}:reload=1:fontcolor=white:fontsize={layout['small_font']}:{box}:x={penalty_x['right']}:y={margin}[v_right_penalty]",
-        f"[v_right_penalty]drawtext=fontfile={primary_font_path}:textfile={overlay_mute_text_path}:reload=1:fontcolor=white:fontsize={layout['small_font']}:{box}:x=(w-tw)/2:y=h-th-{margin}[v_mute]",
-        f"[v_mute]{overlay_celebrate_filter}=fontfile={primary_font_path}:textfile={overlay_celebrate_text_path}:reload=1:expansion=none:fontcolor=white:fontsize={layout['time_font']}:{box}:x=(w-tw)/2:y={celebrate_y}[v_celebrate]",
-        f"[v_celebrate]{overlay_goal_filter}=fontfile={primary_font_path}:textfile={overlay_goal_text_path}:reload=1:expansion=none:fontcolor=white:fontsize={layout['goal_font']}:line_spacing={layout['goal_line_spacing']}:text_align=center:{box}:x=(w-tw)/2:y={celebrate_y}[v_goal]",
-        f"[v_goal]{overlay_message_filters[0]}=fontfile={regular_font_path}:textfile={overlay_message_text_path}:{message}[v_message]",
-        f"[v_message]{overlay_message_filters[1]}=fontfile={primary_font_path}:textfile={overlay_message_bold_text_path}:{message}[{output_label}]",
+        f"[{input_label}]drawtext=fontfile={primary_font_path}:textfile={paths['left']}:reload=1:fontcolor=white:fontsize={layout['team_font']}:{box}:x={margin}:y={margin}[v_left]",
+        f"[v_left]drawtext=fontfile={primary_font_path}:textfile={paths['right']}:reload=1:fontcolor=white:fontsize={layout['team_font']}:{box}:x=w-tw-{margin}:y={margin}[v_right]",
+        f"[v_right]drawtext=fontfile={primary_font_path}:textfile={paths['time']}:reload=1:fontcolor=white:fontsize={layout['time_font']}:{box}:x=(w-tw)/2:y={margin}[v_time]",
+        f"[v_time]drawtext=fontfile={primary_font_path}:textfile={paths['phase']}:reload=1:fontcolor=white:fontsize={layout['small_font']}:{box}:x={margin}:y=h-th-{margin}[v_phase]",
+        f"[v_phase]{overlay_penalty_filters['left']}=fontfile={primary_font_path}:textfile={paths['left_penalty']}:reload=1:fontcolor=white:fontsize={layout['small_font']}:{box}:x={penalty_x['left']}:y={margin}[v_left_penalty]",
+        f"[v_left_penalty]{overlay_penalty_filters['right']}=fontfile={primary_font_path}:textfile={paths['right_penalty']}:reload=1:fontcolor=white:fontsize={layout['small_font']}:{box}:x={penalty_x['right']}:y={margin}[v_right_penalty]",
+        f"[v_right_penalty]drawtext=fontfile={primary_font_path}:textfile={paths['mute']}:reload=1:fontcolor=white:fontsize={layout['small_font']}:{box}:x=(w-tw)/2:y=h-th-{margin}[v_mute]",
+        f"[v_mute]{overlay_celebrate_filter}=fontfile={primary_font_path}:textfile={paths['celebrate']}:reload=1:expansion=none:fontcolor=white:fontsize={layout['time_font']}:{box}:x=(w-tw)/2:y={celebrate_y}[v_celebrate]",
+        f"[v_celebrate]{overlay_goal_filter}=fontfile={primary_font_path}:textfile={paths['goal']}:reload=1:expansion=none:fontcolor=white:fontsize={layout['goal_font']}:line_spacing={layout['goal_line_spacing']}:text_align=center:{box}:x=(w-tw)/2:y={celebrate_y}[v_goal]",
+        f"[v_goal]{overlay_message_filters[0]}=fontfile={regular_font_path}:textfile={paths['message']}:{message}[v_message]",
+        f"[v_message]{overlay_message_filters[1]}=fontfile={primary_font_path}:textfile={paths['message_bold']}:{message}[{output_label}]",
     ]
 
 def render_overlay_preview_jpeg():
-    write_overlay_text()
+    overlay_text = current_overlay_text()
+    write_overlay_files(overlay_preview_text_paths, overlay_text)
     resolution = incoming_video_resolution or default_video_resolution
     layout = overlay_layout(resolution)
-    penalty_x = penalty_x_expressions(current_overlay_text(), layout)
-    filter_complex = ';'.join(overlay_video_filters('0:v', 'v_out', penalty_x, message_filter_options(layout), celebrate_y_expression(layout), layout))
+    penalty_x = penalty_x_expressions(overlay_text, layout)
+    filter_complex = ';'.join(overlay_video_filters('0:v', 'v_out', penalty_x, message_filter_options(layout), celebrate_y_expression(layout), layout, overlay_preview_text_paths))
     result = subprocess.run(
         [
             'ffmpeg', '-v', 'error',
@@ -1903,6 +1997,197 @@ def wait_for_ffmpeg_output(process, output_url, previous_source_id, timeout_seco
         time.sleep(0.2)
     return process.poll() is None
 
+def log_message(message):
+    print(message, flush=True)
+
+def ffmpeg_has_filter(name):
+    try:
+        result = subprocess.run(['ffmpeg', '-hide_banner', '-filters'], capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return any(line.split()[1:2] == [name] for line in result.stdout.splitlines())
+
+def check_auto_zoom_support():
+    # Quick checks at startup, so the first stream knows whether to set up
+    # auto-zoom. The model loads afterwards (load_auto_zoom_model).
+    if not auto_zoom_phase_names:
+        return
+    missing = [name for name in ('numpy', 'cv2', 'onnxruntime', 'zmq', 'psutil') if importlib.util.find_spec(name) is None]
+    if missing:
+        auto_zoom_status['problem'] = f"Missing Python packages ({', '.join(missing)}): run ops up"
+    elif not ffmpeg_has_filter('zmq'):
+        auto_zoom_status['problem'] = 'This FFmpeg has no zmq filter: install a full build (on macOS: brew install ffmpeg-full)'
+    else:
+        auto_zoom_status['supported'] = True
+    if auto_zoom_status['problem']:
+        print(f"Auto-zoom unavailable: {auto_zoom_status['problem']}", flush=True)
+
+def provider_label(providers):
+    name = (providers or ['CPUExecutionProvider'])[0].replace('ExecutionProvider', '')
+    return {'Dml': 'DirectML'}.get(name, name)
+
+def load_auto_zoom_model():
+    # Downloads the pinned model the first time (src/autozoom/model.py).
+    global auto_zoom_detector
+    try:
+        import numpy
+        from autozoom.detector import Detector
+        detector = Detector(providers='cpu' if auto_zoom_providers == 'cpu' else None, log=log_message)
+        # CoreML compiles the model on the first run, which can take a while.
+        detector(numpy.zeros((autozoom_live.ANALYSIS_HEIGHT, autozoom_live.ANALYSIS_WIDTH, 3), numpy.uint8))
+        auto_zoom_detector = detector
+        auto_zoom_status.update(available=True, problem=None, provider=provider_label(detector.providers))
+        print(f"Auto-zoom model loaded ({auto_zoom_status['provider']})", flush=True)
+    except Exception as e:
+        auto_zoom_status['problem'] = f'The model could not be loaded: {e}'
+        print(f"Auto-zoom unavailable: {auto_zoom_status['problem']}", flush=True)
+    finally:
+        auto_zoom_status['loading'] = False
+    socketio.emit('state_updated', current_state_payload())
+
+def start_loading_auto_zoom_model():
+    # At startup, and again at each stream start if it failed (no internet).
+    if not auto_zoom_status['supported'] or auto_zoom_detector is not None or auto_zoom_status['loading']:
+        return
+    auto_zoom_status['loading'] = True
+    threading.Thread(target=load_auto_zoom_model, daemon=True).start()
+
+def auto_zoom_on():
+    return bool(state['auto_zoom_active']) and auto_zoom_status['available']
+
+def auto_zoom_inputs(sender):
+    # Asked by the analysis for each frame: whether to zoom, and whether play
+    # is running. In stop time, the clock running is play running; in run
+    # time the clock doesn't stop for whistles, so it's unknown (None).
+    active = auto_zoom_on()
+    sender.enabled = active
+    clock_running = None
+    if state['clock_mode'] == 'stop_time' and phase_has_duration(state['phase']):
+        clock_running = bool(state['clock_running'])
+    return active, clock_running
+
+def sync_auto_zoom_sender():
+    # Switching off eases out to the full frame at once, not after the delay.
+    pipeline = auto_zoom_pipeline
+    if pipeline:
+        pipeline['sender'].enabled = auto_zoom_on()
+
+def report_auto_zoom_status(mode, detect_ms):
+    previous = (auto_zoom_status['mode'], auto_zoom_status['detect_ms'])
+    auto_zoom_status['mode'] = mode
+    auto_zoom_status['detect_ms'] = None if detect_ms is None else int(round(detect_ms / 5.0) * 5)
+    if (auto_zoom_status['mode'], auto_zoom_status['detect_ms']) != previous:
+        socketio.emit('state_updated', current_state_payload())
+
+def trip_auto_zoom(reason):
+    # A safeguard turned auto-zoom off. It stays off until it's turned on in
+    # the UI or the next phase starts.
+    with state_lock:
+        state['auto_zoom_active'] = False
+        auto_zoom_status['reason'] = reason
+        payload = current_state_payload()
+    sync_auto_zoom_sender()
+    socketio.emit('state_updated', payload)
+
+def start_auto_zoom_pipeline(input_url, video_port, zmq_port, width, height):
+    # Called with process_lock held, once the overlay FFmpeg is listening on
+    # video_port. The tap copies the incoming stream; the delay line passes it
+    # to the overlay FFmpeg stream_delay_sec later, and to the analysis now.
+    global auto_zoom_pipeline, stream_delay_sec
+    tap = subprocess.Popen(
+        ['ffmpeg', '-nostdin', '-hide_banner', '-v', 'error', '-rtmp_live', 'live', '-i', input_url,
+         '-map', '0:v:0', '-map', '0:a:0?', '-c', 'copy', '-f', 'mpegts', 'pipe:1'],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+    )
+    delay_line = autozoom_live.DelayLine(tap.stdout, auto_zoom_delay_sec, video_port, log=log_message).start()
+    commands = autozoom_live.ZmqCommands(zmq_port, log=log_message)
+    fps = float(incoming_video_frame_rate or 30)
+    sender = autozoom_live.CropSender(commands.send, width, height, fps=fps, log=log_message).start()
+    auto_zoom_pipeline = {
+        'tap': tap, 'delay_line': delay_line, 'commands': commands, 'sender': sender,
+        'decoder': None, 'feed': None, 'analysis_stopped': False,
+    }
+    stream_delay_sec = auto_zoom_delay_sec
+    print(f"Auto-zoom: the stream is delayed {auto_zoom_delay_sec:g} s", flush=True)
+    start_auto_zoom_analysis()
+
+def start_auto_zoom_analysis():
+    # Called with process_lock held: when the pipeline starts, and from
+    # monitor_stream once the model has loaded.
+    pipeline = auto_zoom_pipeline
+    if not pipeline or pipeline['decoder'] or pipeline['analysis_stopped'] or auto_zoom_detector is None:
+        return
+    decoder = subprocess.Popen(autozoom_live.analysis_decoder_command(), stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+
+    def feed_decoder(chunk):
+        decoder.stdin.write(chunk)
+        decoder.stdin.flush()
+
+    feed = autozoom_live.LiveFeed(feed_decoder, log=log_message)
+    sender = pipeline['sender']
+    runner = autozoom_live.AnalysisRunner(
+        auto_zoom_detector, sender, auto_zoom_delay_sec, lambda: auto_zoom_inputs(sender),
+        on_status=report_auto_zoom_status, on_trip=trip_auto_zoom, lag=feed.lag,
+        safeguard=autozoom_live.Safeguard(max_memory_percent=auto_zoom_max_memory_percent), log=log_message,
+    )
+    pipeline.update(decoder=decoder, feed=feed)
+    pipeline['delay_line'].live = feed.put
+    threading.Thread(target=run_auto_zoom_analysis, args=(pipeline, runner, decoder), daemon=True).start()
+    print("Auto-zoom analysis started", flush=True)
+
+def run_auto_zoom_analysis(pipeline, runner, decoder):
+    error = None
+    try:
+        runner.run(autozoom_live.read_frames(decoder.stdout))
+    except Exception as e:
+        error = e
+    pipeline['sender'].enabled = False
+    if auto_zoom_pipeline is not pipeline:
+        return    # the stream stopped
+    # Not restarted: something is wrong, and the stream carries on at full frame.
+    pipeline['analysis_stopped'] = True
+    reason = f'The analysis stopped: {error}' if error else 'The analysis stopped'
+    print(f"Auto-zoom: {reason}", flush=True)
+    auto_zoom_status.update(mode=None, detect_ms=None)
+    trip_auto_zoom(reason)
+
+def stop_auto_zoom_pipeline():
+    # Called with process_lock held, when the overlay FFmpeg stops.
+    global auto_zoom_pipeline, stream_delay_sec, stream_generation
+    pipeline, auto_zoom_pipeline = auto_zoom_pipeline, None
+    stream_delay_sec = 0.0
+    stream_generation += 1
+    auto_zoom_status.update(mode=None, detect_ms=None)
+    if not pipeline:
+        return
+    pipeline['sender'].stop()
+    pipeline['commands'].close()
+    pipeline['delay_line'].stop()
+    if pipeline['feed']:
+        pipeline['feed'].close()
+    stop_process(pipeline['tap'])
+    stop_process(pipeline['decoder'])
+
+def current_auto_zoom_payload():
+    pipeline = auto_zoom_pipeline
+    running = bool(pipeline and pipeline['decoder'] and not pipeline['analysis_stopped'])
+    return {
+        'configured': bool(auto_zoom_phase_names),
+        'phases': auto_zoom_phase_names,
+        'supported': auto_zoom_status['supported'],
+        'loading': auto_zoom_status['loading'],
+        'available': auto_zoom_status['available'],
+        'problem': auto_zoom_status['problem'],
+        'reason': auto_zoom_status['reason'],
+        'running': running,
+        'mode': autozoom_live.MODE_LABELS.get(auto_zoom_status['mode']) if running else None,
+        'detect_ms': auto_zoom_status['detect_ms'] if running else None,
+        'provider': auto_zoom_status['provider'],
+        'delay_sec': auto_zoom_delay_sec,
+        'stream_delay_sec': stream_delay_sec,
+    }
+
 def run_ffmpeg(probe=True):
     # probe=False reuses the incoming resolution from the last start, when
     # only the YouTube output limits changed, which saves ~2 s of ffprobe.
@@ -1930,7 +2215,23 @@ def run_ffmpeg(probe=True):
         sent_message_options.update(message_filter_options(layout))
         sent_celebrate_y = celebrate_y_expression(layout)
         create_celebrate_audio_buffer()
-        filter_complex = ';'.join(overlay_video_filters('0:v', 'v_composited', sent_penalty_x_expressions, sent_message_options, sent_celebrate_y, layout) + [
+        # With auto-zoom, the video comes from the delay line, through the crop.
+        start_loading_auto_zoom_model()
+        auto_zoom = auto_zoom_status['supported'] and incoming_video_resolution is not None
+        if auto_zoom:
+            width, height = (int(value) for value in incoming_video_resolution.split('x'))
+            video_port = autozoom_live.free_port()
+            zmq_port = autozoom_live.free_port()
+            while zmq_port == video_port:
+                zmq_port = autozoom_live.free_port()
+            video_input = ['-f', 'mpegts', '-i', f'tcp://127.0.0.1:{video_port}?listen=1']
+            video_filters = [autozoom_live.crop_chain('0:v', 'v_cropped', width, height, zmq_port)]
+            overlay_input = 'v_cropped'
+        else:
+            video_input = ['-rtmp_live', 'live', '-i', input_url]
+            video_filters = []
+            overlay_input = '0:v'
+        filter_complex = ';'.join(video_filters + overlay_video_filters(overlay_input, 'v_composited', sent_penalty_x_expressions, sent_message_options, sent_celebrate_y, layout) + [
             '[v_composited]split=2[v_program_full][v_webrtc]',
             program_scale_filter('v_program_full', 'v_program'),
         ] + program_audio_filters())
@@ -1941,8 +2242,7 @@ def run_ffmpeg(probe=True):
             # play_celebrate_audio to land together.
             '-nostats',
             '-stats_period', '0.05',
-            '-rtmp_live', 'live',
-            '-i', input_url,
+            *video_input,
             '-filter_complex', filter_complex,
             '-map', '[v_program]',
             '-map', '[a_program]',
@@ -1986,7 +2286,9 @@ def run_ffmpeg(probe=True):
         )
         
         started_at = time.monotonic()
-        wait_for_ffmpeg_output(ffmpeg_process, program_output_url, previous_source_id)
+        if auto_zoom:
+            start_auto_zoom_pipeline(input_url, video_port, zmq_port, width, height)
+        wait_for_ffmpeg_output(ffmpeg_process, program_output_url, previous_source_id, timeout_seconds=10 + stream_delay_sec)
         if ffmpeg_process.poll() is not None:
             print(f"FFmpeg exited early with code {ffmpeg_process.returncode}", flush=True)
             cleanup_ffmpeg()
@@ -2024,6 +2326,8 @@ def monitor_stream():
                 set_incoming_video_format(None, None)
             elif running and not is_relay_ffmpeg_running():
                 start_relay_ffmpeg()
+            if is_ffmpeg_running():
+                start_auto_zoom_analysis()
         time.sleep(stream_monitor_interval_seconds)
 
 def scoresheet_side_teams():
@@ -2347,6 +2651,10 @@ def apply_overlay_update(data):
                 data['period_summary_period'] = None
         if 'clock_mode' in data and data['clock_mode'] not in ('stop_time', 'run_time'):
             data['clock_mode'] = 'stop_time'
+        if 'auto_zoom_active' in data:
+            data['auto_zoom_active'] = bool(data['auto_zoom_active'])
+            if data['auto_zoom_active']:
+                auto_zoom_status['reason'] = None
         state.update(data)
         if phase_changed:
             apply_phase_defaults(state['phase'])
@@ -2388,6 +2696,7 @@ def apply_overlay_update(data):
             cancel_mute_on_stop()
         updated_state = current_state_payload()
     print("Updating overlay with data:", data, flush=True)
+    sync_auto_zoom_sender()
     if updated_state['mute'] != previous_mute:
         sync_mute_state(previous_mute)
     if (
@@ -2481,7 +2790,7 @@ def update_state():
     data = request.get_json(silent=True) or request.form.to_dict()
     if 'mute' in data and not isinstance(data['mute'], bool):
         data['mute'] = str(data['mute']).lower() in ('1', 'true', 'yes', 'on')
-    for key in ('left_pp', 'left_en', 'right_pp', 'right_en', 'mute_on_stop', 'message_show', 'message_bold', 'message_centered', 'message_background', 'goal_auto_show', 'left_celebrate', 'right_celebrate'):
+    for key in ('left_pp', 'left_en', 'right_pp', 'right_en', 'mute_on_stop', 'message_show', 'message_bold', 'message_centered', 'message_background', 'goal_auto_show', 'left_celebrate', 'right_celebrate', 'auto_zoom_active'):
         if key in data and not isinstance(data[key], bool):
             data[key] = str(data[key]).lower() in ('1', 'true', 'yes', 'on')
     if 'clock_running' in data and not isinstance(data['clock_running'], bool):
@@ -2905,6 +3214,8 @@ if __name__ == '__main__':
     print(f"Data directory: {session_data_dir}", flush=True)
     load_runtime_youtube_destination()
     write_overlay_text()
+    check_auto_zoom_support()
+    start_loading_auto_zoom_model()
     threading.Thread(target=monitor_stream, daemon=True).start()
     threading.Thread(target=tick_game_clock, daemon=True).start()
     threading.Thread(target=monitor_input_audio, daemon=True).start()

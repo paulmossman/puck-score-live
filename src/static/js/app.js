@@ -1059,6 +1059,43 @@ function renderState(state) {
 
     muteToggleButton.textContent = isMuted ? 'Un-mute' : 'Mute';
     muteToggleButton.classList.toggle('is-hidden', Boolean(state.mute_on_stop));
+    renderAutoZoom(state);
+}
+
+function renderAutoZoom(state) {
+    const autoZoom = state.auto_zoom || {};
+    const checkbox = document.getElementById('auto-zoom');
+    const status = document.getElementById('auto-zoom-status');
+    checkbox.checked = Boolean(state.auto_zoom_active);
+    checkbox.disabled = !autoZoom.configured;
+    let text = '';
+    let warning = false;
+    if (!autoZoom.configured) {
+        text = 'Not set up: no phase has auto_zoom: true in the config';
+    } else if (autoZoom.problem) {
+        text = `Unavailable: ${autoZoom.problem}`;
+        warning = true;
+    } else if (autoZoom.reason) {
+        text = `Turned itself off: ${autoZoom.reason}`;
+        warning = true;
+    } else if (autoZoom.loading) {
+        text = 'Loading the model...';
+    } else if (!state.auto_zoom_active) {
+        text = 'Off';
+    } else if (!autoZoom.stream_delay_sec) {
+        text = 'Waiting for the stream';
+    } else if (!autoZoom.running) {
+        text = 'Starting...';
+    } else {
+        const detection = autoZoom.detect_ms == null ? '' : `, ${autoZoom.detect_ms} ms`;
+        text = `${autoZoom.mode || 'On'} (${autoZoom.provider || 'CPU'}${detection})`;
+    }
+    if (autoZoom.stream_delay_sec) {
+        text += ` · stream delayed ${autoZoom.stream_delay_sec} s`;
+    }
+    status.textContent = text;
+    status.title = text;
+    status.classList.toggle('is-warning', warning);
 }
 
 // Matches the overlay caption (goal_text): until the goal settles, more
@@ -1866,6 +1903,11 @@ document.getElementById('right-en').addEventListener('change', refreshTeamHeadin
 document.getElementById('phase').addEventListener('change', refreshTeamHeadingsFromInputs);
 document.getElementById('time').addEventListener('input', refreshTeamHeadingsFromInputs);
 document.getElementById('mute-on-stop').addEventListener('change', submitOverlayUpdate);
+// Not part of currentFormData: a full-form post mustn't turn auto-zoom back on
+// after it turned itself off.
+document.getElementById('auto-zoom').addEventListener('change', (event) => {
+    postState({ auto_zoom_active: event.target.checked });
+});
 document.getElementById('message-text').addEventListener('blur', submitOverlayUpdate);
 ['message-show', 'message-bold', 'message-centered', 'message-background'].forEach((id) => {
     document.getElementById(id).addEventListener('change', submitOverlayUpdate);
