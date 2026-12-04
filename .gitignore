@@ -17,3 +17,6 @@ AGENTS.md
 !/src/autozoom/training/data/*/.gitkeep
 # Downloaded detector models, any version (src/autozoom/model.py).
 /src/autozoom/models/
+
+# macOS Finder metadata, in any folder.
+.DS_Store
