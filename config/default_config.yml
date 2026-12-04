@@ -40,7 +40,6 @@ teams:
 # The model downloads from GitHub the first time (src/autozoom/model.py).
 auto_zoom:
   delay_sec: 3  # 1.5 to 10. Applies from the next stream start.
-  max_memory_percent: 75  # Auto-zoom turns itself off above this system memory use.
   providers: auto  # auto (CoreML, CUDA or DirectML if there is one) or cpu.
 
 phases:

@@ -138,12 +138,11 @@ Set `youtube_privacy_status` in `config/config.yml` to control the visibility of
 
   If any phase has `auto_zoom: true`, the stream (YouTube and the previews) is **delayed** by `auto_zoom.delay_sec`, in every phase, so the auto-zoom can see what happens next before it frames each moment. Overlay, mute and goal-horn changes are delayed by the same amount, so they stay in sync with the picture; the UI and the "Show video" off preview update at once. With no phase set, the stream isn't delayed and nothing changes.
 
-  It needs the Python packages from `ops up`, an FFmpeg with the `zmq` filter (`brew install ffmpeg-full` has it), and the detector model, which is downloaded from this repository's GitHub Releases the first time the app starts (into `src/autozoom/models/`; after that it works offline). It turns itself off if the laptop can't keep up (detection over 150 ms a frame for 10 s, or the analysis over 1 s behind) or memory runs low; it stays off until you turn it back on or the next phase starts. The stream never stops because of it.
+  It needs the Python packages from `ops up`, an FFmpeg with the `zmq` filter (`brew install ffmpeg-full` has it), and the detector model, which is downloaded from this repository's GitHub Releases the first time the app starts (into `src/autozoom/models/`; after that it works offline). It turns itself off if the laptop can't keep up (detection over 150 ms a frame for 10 s, or the analysis over 1 s behind); it stays off until you turn it back on or the next phase starts. The stream never stops because of it.
 
   ```yaml
   auto_zoom:
     delay_sec: 3            # the stream delay, 1.5 to 10. Applies from the next stream start.
-    max_memory_percent: 75  # turn off above this system memory use
     providers: auto         # auto (CoreML, CUDA or DirectML if available) or cpu
   phases:
     - name: Period 1

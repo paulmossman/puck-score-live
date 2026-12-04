@@ -81,7 +81,6 @@ def auto_zoom_number(key, default, low, high):
         return default
 
 auto_zoom_delay_sec = auto_zoom_number('delay_sec', 3.0, 1.5, 10.0)
-auto_zoom_max_memory_percent = auto_zoom_number('max_memory_percent', 75.0, 10.0, 100.0)
 auto_zoom_providers = str(auto_zoom_config.get('providers') or 'auto').lower()
 auto_zoom_phase_names = [phase['name'] for phase in phase_configurations if phase.get('auto_zoom') is True]
 
@@ -2008,7 +2007,7 @@ def check_auto_zoom_support():
     # auto-zoom. The model loads afterwards (load_auto_zoom_model).
     if not auto_zoom_phase_names:
         return
-    missing = [name for name in ('numpy', 'cv2', 'onnxruntime', 'zmq', 'psutil') if importlib.util.find_spec(name) is None]
+    missing = [name for name in ('numpy', 'cv2', 'onnxruntime', 'zmq') if importlib.util.find_spec(name) is None]
     if missing:
         auto_zoom_status['problem'] = f"Missing Python packages ({', '.join(missing)}): run ops up"
     elif not ffmpeg_has_filter('zmq'):
@@ -2125,7 +2124,7 @@ def start_auto_zoom_analysis():
     runner = autozoom_live.AnalysisRunner(
         auto_zoom_detector, sender, auto_zoom_delay_sec, lambda: auto_zoom_inputs(sender),
         on_status=report_auto_zoom_status, on_trip=trip_auto_zoom, lag=feed.lag,
-        safeguard=autozoom_live.Safeguard(max_memory_percent=auto_zoom_max_memory_percent), log=log_message,
+        log=log_message,
     )
     pipeline.update(decoder=decoder, feed=feed)
     pipeline['delay_line'].live = feed.put

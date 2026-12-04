@@ -34,7 +34,7 @@ numbers drift, so search for the function names.
   default). It's never on in Warmup, and Shootout is manual. It goes back to
   the full frame when the phone pans.
 - **Fallbacks:** if the model is missing, or the laptop can't keep up
-  (overheating, low memory), auto-zoom turns itself off and the stream
+  (overheating), auto-zoom turns itself off and the stream
   carries on at full frame. The stream must never stop because of auto-zoom.
 
 ## Current pipeline (for reference)
@@ -229,13 +229,14 @@ the render, allowing for the start time.
 
 ### 5. Safeguards, the model file, and the UI
 
-1. **Overheat and memory safeguard.** Watch the detection time per frame,
-   and how far analysis lags behind the live stream. Also watch system
-   memory with `psutil` (already a dependency, used by `launcher.py`). Turn
-   auto-zoom off when any of these hold:
+1. **Overheat safeguard.** Watch the detection time per frame, and how far
+   analysis lags behind the live stream. Turn auto-zoom off when either
+   holds:
    - detection takes over about 150 ms per frame for 10 s;
-   - analysis falls more than 1 s behind;
-   - memory goes over `auto_zoom.max_memory_percent` (75 by default).
+   - analysis falls more than 1 s behind.
+
+   There's no memory check: turning auto-zoom off wouldn't free much, since
+   the model stays loaded and the delay line and decoder keep running.
 
    On turning off, ease out to the full frame through the planner, rather
    than cutting, and tell the UI. Don't turn back on by itself; the operator
@@ -249,8 +250,7 @@ the render, allowing for the start time.
 3. **UI** (`index.html`, `app.js`):
    - an auto-zoom on/off toggle with a keyboard shortcut;
    - the current mode (following play, faceoff, full frame, off);
-   - the reason, when it has turned itself off (model missing, too slow, low
-     memory);
+   - the reason, when it has turned itself off (model missing, too slow);
    - the hardware in use (CoreML, CPU, …) and the detection time, so you can
      tell how hard the laptop is working.
 
@@ -262,7 +262,6 @@ the render, allowing for the start time.
      delay_sec: 3          # stream delay = look-ahead; change takes effect on the next stream start
      overlay_lead_sec: 0   # show overlay changes this much sooner than the video delay
      providers: auto       # or cpu
-     max_memory_percent: 75
    ```
    plus `auto_zoom: true` on the game-period phases.
 
@@ -271,7 +270,7 @@ the render, allowing for the start time.
 - **App dependencies:** add `onnxruntime`, `numpy` and
   `opencv-python-headless` (`src/autozoom/requirements.txt`) to
   `requirements.txt`. `ops up` already installs them into `.venv` for the
-  tests; `psutil` is already there.
+  tests.
 - **Training stays separate:** its venv (`.venv-autozoom`, with Ultralytics
   and PyTorch) is never loaded by the app.
 - **FFmpeg on the host:** already handled by the Docker removal:

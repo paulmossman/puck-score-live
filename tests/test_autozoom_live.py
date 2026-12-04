@@ -152,11 +152,10 @@ class SafeguardTests(unittest.TestCase):
         self.assertIsNone(guard.check(21.0, detect_ms=200))
         self.assertIsNotNone(guard.check(22.0, detect_ms=200))
 
-    def test_lag_and_memory(self):
-        guard = live.Safeguard(max_lag=1.0, max_memory_percent=75)
-        self.assertIsNone(guard.check(0.0, lag=0.5, memory_percent=60))
+    def test_lag(self):
+        guard = live.Safeguard(max_lag=1.0)
+        self.assertIsNone(guard.check(0.0, lag=0.5))
         self.assertIn('behind', guard.check(0.0, lag=1.5))
-        self.assertIn('memory', guard.check(0.0, memory_percent=80))
 
 
 class SchedulerTests(unittest.TestCase):
@@ -274,7 +273,7 @@ class AnalysisRunnerTests(unittest.TestCase):
             return ['a detection']
 
         return live.AnalysisRunner(detector, self.sender, 3.0, lambda: (self.active, True),
-                                   on_trip=self.trips.append, memory=None, clock=self.clock,
+                                   on_trip=self.trips.append, clock=self.clock,
                                    zoom_factory=FakeZoom, **kwargs)
 
     def test_plans_each_frame_for_when_it_is_shown(self):

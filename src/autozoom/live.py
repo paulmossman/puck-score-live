@@ -424,18 +424,18 @@ class CropSender(object):
 # -- safeguards ----------------------------------------------------------------
 class Safeguard(object):
     """Decides when auto-zoom must turn itself off: detection too slow for too
-    long (overheating, or another program hogging the machine), the analysis
-    falling behind the live stream, or memory running out."""
+    long (overheating, or another program hogging the machine), or the
+    analysis falling behind the live stream."""
 
-    def __init__(self, max_detect_ms=150.0, slow_seconds=10.0, max_lag=1.0, max_memory_percent=75.0):
+    def __init__(self, max_detect_ms=150.0, slow_seconds=10.0, max_lag=1.0):
         self.max_detect_ms, self.slow_seconds = max_detect_ms, slow_seconds
-        self.max_lag, self.max_memory_percent = max_lag, max_memory_percent
+        self.max_lag = max_lag
         self.slow_since = None
 
     def reset(self):
         self.slow_since = None
 
-    def check(self, now, detect_ms=None, lag=0.0, memory_percent=None):
+    def check(self, now, detect_ms=None, lag=0.0):
         """A reason to turn off, or None."""
         if detect_ms is not None:
             if detect_ms > self.max_detect_ms:
@@ -448,16 +448,6 @@ class Safeguard(object):
                 self.slow_since = None
         if lag > self.max_lag:
             return 'Too slow: the analysis fell %.1f s behind the stream' % lag
-        if memory_percent is not None and self.max_memory_percent and memory_percent > self.max_memory_percent:
-            return 'Low memory: %d%% in use (limit %d%%)' % (memory_percent, self.max_memory_percent)
-        return None
-
-
-def memory_percent():
-    try:
-        import psutil
-        return psutil.virtual_memory().percent
-    except Exception:
         return None
 
 
@@ -493,7 +483,7 @@ class AnalysisRunner(object):
     turns auto-zoom off."""
 
     def __init__(self, detector, sender, delay, inputs, on_status=None, on_trip=None, lag=None,
-                 safeguard=None, memory=memory_percent, log=None, clock=time.monotonic, zoom_factory=None):
+                 safeguard=None, log=None, clock=time.monotonic, zoom_factory=None):
         from .lookahead import LookAhead
         from .zoom import AutoZoom, Settings
         self.detector, self.sender, self.delay = detector, sender, delay
@@ -501,7 +491,7 @@ class AnalysisRunner(object):
         self.on_status, self.on_trip = on_status or _noop, on_trip or _noop
         self.lag = lag or (lambda: 0.0)
         self.safeguard = safeguard or Safeguard()
-        self.memory, self.log, self.clock = memory, log or _noop, clock
+        self.log, self.clock = log or _noop, clock
         self.zoomer = (zoom_factory or AutoZoom)(fps=ANALYSIS_FPS)
         self.planner = LookAhead(max(delay - LOOKAHEAD_MARGIN, 1.0), fps=ANALYSIS_FPS, max_zoom=Settings.max_zoom)
         self.read_at = {}
@@ -509,7 +499,6 @@ class AnalysisRunner(object):
         self.mode = 'off'
         self.was_active = False
         self.last_status = 0.0
-        self.last_memory_check = None
 
     def run(self, frames):
         for i, (read_at, frame) in enumerate(frames):
@@ -540,12 +529,8 @@ class AnalysisRunner(object):
             del self.read_at[k]
         now = self.clock()
         if active:
-            memory = None
-            if self.last_memory_check is None or now - self.last_memory_check >= 5.0:
-                self.last_memory_check = now
-                memory = self.memory() if self.memory else None
             reason = self.safeguard.check(now, self.detect_ms if detections is not None else None,
-                                          self.lag(), memory)
+                                          self.lag())
             if reason:
                 self.log('Auto-zoom turned off: %s' % reason)
                 self.was_active = False
