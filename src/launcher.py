@@ -54,9 +54,16 @@ class Service:
     # Builds the command line, given the programs found by find_programs().
     command: Callable[[Dict[str, str]], List[str]]
 
-    @property
-    def pid_file(self):
-        return os.path.join(data_dir, f'{self.name}.pid')
+    def pid_file_in(self, run_data_dir: str) -> str:
+        return os.path.join(run_data_dir, f'{self.name}.pid')
+
+    def current_pid_file(self) -> Optional[str]:
+        """The latest run's PID file. It's looked for in every run's data
+        directory, so ops stop finds a process started before midnight."""
+        pid_files = [os.path.join(data_dir, entry, f'{self.name}.pid') for entry in os.listdir(data_dir)] \
+            if os.path.isdir(data_dir) else []
+        pid_files = [pid_file for pid_file in pid_files if os.path.isfile(pid_file)]
+        return max(pid_files, key=os.path.getmtime) if pid_files else None
 
     def log_file_in(self, run_data_dir: str) -> str:
         return os.path.join(run_data_dir, f'{self.name}.log')
@@ -153,15 +160,18 @@ def find_programs() -> Dict[str, str]:
 # A PID file holds the process's PID and start time, so a PID that has since
 # been reused by another program isn't mistaken for ours.
 
-def write_pid_file(service: Service, process: psutil.Process, extra: Optional[dict] = None):
+def write_pid_file(service: Service, process: psutil.Process, run_data_dir: str, extra: Optional[dict] = None):
     record = {'pid': process.pid, 'create_time': process.create_time(), **(extra or {})}
-    with open(service.pid_file, 'w', encoding='utf-8') as pid_file:
+    with open(service.pid_file_in(run_data_dir), 'w', encoding='utf-8') as pid_file:
         json.dump(record, pid_file)
 
 
 def read_pid_file(service: Service) -> Optional[dict]:
+    path = service.current_pid_file()
+    if not path:
+        return None
     try:
-        with open(service.pid_file, encoding='utf-8') as pid_file:
+        with open(path, encoding='utf-8') as pid_file:
             record = json.load(pid_file)
     except (OSError, ValueError):
         return None
@@ -184,8 +194,11 @@ def running_process(service: Service) -> Optional[psutil.Process]:
 
 
 def remove_pid_file(service: Service):
+    path = service.current_pid_file()
+    if not path:
+        return
     try:
-        os.remove(service.pid_file)
+        os.remove(path)
     except FileNotFoundError:
         pass
 
@@ -214,7 +227,8 @@ def start_service(service: Service, programs: Dict[str, str], env: Dict[str, str
             **detached_process_options(),
         )
     # The log's path is recorded so ops logs can find it.
-    write_pid_file(service, psutil.Process(popen.pid), {'log_file': log_file, **(extra or {})})
+    write_pid_file(service, psutil.Process(popen.pid), os.path.dirname(log_file),
+                   {'log_file': log_file, **(extra or {})})
 
 
 def stop_process_tree(process: psutil.Process, timeout: float = stop_timeout_seconds) -> bool:

@@ -161,26 +161,37 @@ class PidFileTests(unittest.TestCase):
         patcher.start()
         self.addCleanup(patcher.stop)
         self.service = launcher.Service('test', lambda programs: [])
+        self.run_data_dir = os.path.join(directory.name, '2026-01-01-config')
+        os.makedirs(self.run_data_dir)
 
     def test_a_running_process(self):
-        launcher.write_pid_file(self.service, psutil.Process(), {'config_file': 'game.yml'})
+        launcher.write_pid_file(self.service, psutil.Process(), self.run_data_dir, {'config_file': 'game.yml'})
 
         self.assertEqual(launcher.running_process(self.service).pid, os.getpid())
         self.assertEqual(launcher.read_pid_file(self.service)['config_file'], 'game.yml')
 
     def test_a_reused_pid_is_not_ours(self):
-        launcher.write_pid_file(self.service, psutil.Process())
+        launcher.write_pid_file(self.service, psutil.Process(), self.run_data_dir)
         record = launcher.read_pid_file(self.service)
-        with open(self.service.pid_file, 'w', encoding='utf-8') as pid_file:
+        with open(self.service.current_pid_file(), 'w', encoding='utf-8') as pid_file:
             pid_file.write(f'{{"pid": {record["pid"]}, "create_time": {record["create_time"] - 60}}}')
 
         self.assertIsNone(launcher.running_process(self.service))
 
     def test_no_or_unreadable_pid_file(self):
         self.assertIsNone(launcher.running_process(self.service))
-        with open(self.service.pid_file, 'w', encoding='utf-8') as pid_file:
+        with open(self.service.pid_file_in(self.run_data_dir), 'w', encoding='utf-8') as pid_file:
             pid_file.write('not json')
         self.assertIsNone(launcher.running_process(self.service))
+
+    def test_found_in_an_earlier_days_run(self):
+        # Started before midnight, stopped after.
+        launcher.write_pid_file(self.service, psutil.Process(), self.run_data_dir)
+        os.makedirs(os.path.join(launcher.data_dir, '2026-01-02-config'))
+
+        self.assertEqual(launcher.running_process(self.service).pid, os.getpid())
+        launcher.remove_pid_file(self.service)
+        self.assertIsNone(self.service.current_pid_file())
 
 
 class CurrentLogFileTests(unittest.TestCase):
@@ -202,7 +213,8 @@ class CurrentLogFileTests(unittest.TestCase):
 
     def test_the_log_recorded_in_the_pid_file(self):
         self.write_log('2026-01-02-config', 2000)
-        launcher.write_pid_file(self.service, psutil.Process(), {'log_file': '/somewhere/test.log'})
+        launcher.write_pid_file(self.service, psutil.Process(), os.path.join(self.data_dir, '2026-01-02-config'),
+                                {'log_file': '/somewhere/test.log'})
 
         self.assertEqual(self.service.current_log_file(), '/somewhere/test.log')
 
@@ -210,7 +222,7 @@ class CurrentLogFileTests(unittest.TestCase):
         self.write_log('2026-01-01-config', 1000)
         latest = self.write_log('2026-01-01-other', 2000)
         self.write_log('2026-01-02-config', 1500)
-        open(os.path.join(self.data_dir, 'test.pid'), 'w').close()
+        open(os.path.join(self.data_dir, '2026-01-01-config', 'test.pid'), 'w').close()
 
         self.assertEqual(self.service.current_log_file(), latest)
 

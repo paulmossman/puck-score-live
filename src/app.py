@@ -32,7 +32,6 @@ from autozoom import live as autozoom_live
 # config/ and data/ are in the repository, beside src/.
 repo_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 config_dir = os.path.join(repo_dir, 'config')
-app_data_dir = os.path.join(repo_dir, 'data')
 
 # Load config
 config_filename = os.getenv('APP_CONFIG_FILE') or 'config.yml'
@@ -286,16 +285,16 @@ google_oauth_scopes = [
     'https://www.googleapis.com/auth/youtube.force-ssl',
 ]
 google_oauth_state_key = 'youtube_oauth_state'
-# Shared by every game, so YouTube stays signed in.
-google_token_path = os.path.join(app_data_dir, 'youtube-oauth-token.json')
-# Everything else for this run goes in data/<YYYY-MM-DD>-<config file name>/,
-# chosen at start and kept afterwards. Restarting with the same config on the
-# same day reuses it as-is. The launcher chooses it (session_data_dir() in
+# Everything the app writes goes in this run's data directory,
+# data/<YYYY-MM-DD>-<config file name>/, chosen at start and kept afterwards.
+# Restarting with the same config on the same day reuses it as-is, YouTube
+# sign-in included. The launcher chooses it (session_data_dir() in
 # launcher.py), so the directory it prints is the one used here.
 session_data_dir = os.getenv('APP_SESSION_DATA_DIR') or os.path.join(
-    app_data_dir,
+    repo_dir, 'data',
     f"{time.strftime('%Y-%m-%d')}-{os.path.splitext(os.path.basename(config_filename))[0]}",
 )
+google_token_path = os.path.join(session_data_dir, 'youtube-oauth-token.json')
 runtime_youtube_destination_path = os.path.join(session_data_dir, 'youtube-active-destination.json')
 metrics_database_path = os.path.join(session_data_dir, 'stream-metrics.sqlite3')
 google_client_secret_paths = [
@@ -489,9 +488,6 @@ auto_zoom_pipeline = None
 stream_delay_sec = 0.0
 stream_generation = 0
 stream_scheduler = autozoom_live.StreamScheduler(log=lambda message: print(message, flush=True))
-
-def ensure_app_data_dir():
-    os.makedirs(app_data_dir, exist_ok=True)
 
 def ensure_session_data_dir():
     os.makedirs(session_data_dir, exist_ok=True)
@@ -1520,7 +1516,7 @@ def load_google_credentials():
     return credentials
 
 def save_google_credentials(credentials):
-    ensure_app_data_dir()
+    ensure_session_data_dir()
     with open(google_token_path, 'w', encoding='utf-8') as f:
         f.write(credentials.to_json())
 
