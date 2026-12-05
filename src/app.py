@@ -298,6 +298,10 @@ google_token_path = os.path.join(session_data_dir, 'youtube-oauth-token.json')
 runtime_youtube_destination_path = os.path.join(session_data_dir, 'youtube-active-destination.json')
 metrics_database_path = os.path.join(session_data_dir, 'stream-metrics.sqlite3')
 cpu_metrics_interval_seconds = 10
+# Thermal pressure is read less often than the CPU: it changes slowly. The
+# CPU rows in between have none.
+thermal_pressure_interval_seconds = 30
+thermal_pressure_read_at = 0.0
 # The main FFmpeg's CPU % per second of video (cpu_metrics.cpu_per_video_second),
 # coloured in the UI's relay chart: good below marginal, then marginal, then bad
 # from bad up. From the M2 Air at 1080p: ~200 kept up (Dec 5 test), ~250 fell
@@ -734,6 +738,7 @@ def process_pid(process):
     return process.pid if process is not None and process.poll() is None else None
 
 def store_cpu_metric(sampler):
+    global thermal_pressure_read_at
     pipeline = auto_zoom_pipeline
     cpu = sampler.sample({
         'app': os.getpid(),
@@ -744,6 +749,10 @@ def store_cpu_metric(sampler):
     })
     load, system_cpu = system_load()
     battery_percent, power_plugged = battery()
+    thermal = None
+    if time.monotonic() - thermal_pressure_read_at >= thermal_pressure_interval_seconds - 1:
+        thermal_pressure_read_at = time.monotonic()
+        thermal = thermal_pressure()
     with state_lock:
         auto_zoom_active = bool(state['auto_zoom_active'])
         phase = state['phase']
@@ -758,7 +767,7 @@ def store_cpu_metric(sampler):
             (time.time(), load, system_cpu, cpu['app'], cpu['overlay_ffmpeg'], cpu['relay_ffmpeg'],
              cpu['autozoom_tap'], cpu['autozoom_decoder'], cpu['others'], int(auto_zoom_active),
              auto_zoom_status['mode'], auto_zoom_status['detect_ms'], phase, battery_percent,
-             None if power_plugged is None else int(power_plugged), thermal_pressure()),
+             None if power_plugged is None else int(power_plugged), thermal),
         )
 
 def monitor_cpu():
