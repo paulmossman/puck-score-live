@@ -28,6 +28,7 @@ from scoresheets import GoalOverrides, GameNotStarted, GoalChangeKind, ManualGoa
 from goal_captions import Teams
 from upload_speed_test import AlreadyRunning, UnknownServer, UploadSpeedTest
 from autozoom import live as autozoom_live
+from cpu_metrics import CpuSampler, system_load
 
 # config/ and data/ are in the repository, beside src/.
 repo_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -296,6 +297,7 @@ session_data_dir = os.getenv('APP_SESSION_DATA_DIR') or os.path.join(
 google_token_path = os.path.join(session_data_dir, 'youtube-oauth-token.json')
 runtime_youtube_destination_path = os.path.join(session_data_dir, 'youtube-active-destination.json')
 metrics_database_path = os.path.join(session_data_dir, 'stream-metrics.sqlite3')
+cpu_metrics_interval_seconds = 10
 google_client_secret_paths = [
     os.path.join(config_dir, 'google_oauth_client_secret.json'),
     os.path.join(config_dir, 'client_secret.json'),
@@ -640,6 +642,26 @@ def initialize_metrics_database():
             connection.execute(
                 'CREATE INDEX IF NOT EXISTS relay_metrics_session_time ON relay_metrics(session_id, timestamp)'
             )
+            # CPU use, every cpu_metrics_interval_seconds (cpu_metrics.py).
+            connection.execute('''
+                CREATE TABLE IF NOT EXISTS cpu_metrics (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    timestamp REAL NOT NULL,
+                    load_1m REAL,
+                    system_cpu_percent REAL,
+                    app_cpu REAL,
+                    overlay_ffmpeg_cpu REAL,
+                    relay_ffmpeg_cpu REAL,
+                    autozoom_tap_cpu REAL,
+                    autozoom_decoder_cpu REAL,
+                    other_processes TEXT,
+                    auto_zoom_active INTEGER,
+                    auto_zoom_mode TEXT,
+                    auto_zoom_detect_ms REAL,
+                    phase TEXT
+                )
+            ''')
+            connection.execute('CREATE INDEX IF NOT EXISTS cpu_metrics_time ON cpu_metrics(timestamp)')
         metrics_database_initialized = True
 
 def store_relay_metric(session_id, progress, previous_sample):
@@ -681,6 +703,45 @@ def store_relay_metric(session_id, progress, previous_sample):
         'timestamp': now,
         'total_size_bytes': total_size_bytes,
     }
+
+def process_pid(process):
+    return process.pid if process is not None and process.poll() is None else None
+
+def store_cpu_metric(sampler):
+    pipeline = auto_zoom_pipeline
+    cpu = sampler.sample({
+        'app': os.getpid(),
+        'overlay_ffmpeg': process_pid(ffmpeg_process),
+        'relay_ffmpeg': process_pid(relay_ffmpeg_process),
+        'autozoom_tap': process_pid(pipeline['tap']) if pipeline else None,
+        'autozoom_decoder': process_pid(pipeline['decoder']) if pipeline else None,
+    })
+    load, system_cpu = system_load()
+    with state_lock:
+        auto_zoom_active = bool(state['auto_zoom_active'])
+        phase = state['phase']
+    initialize_metrics_database()
+    with sqlite3.connect(metrics_database_path, timeout=5) as connection:
+        connection.execute(
+            '''INSERT INTO cpu_metrics
+               (timestamp, load_1m, system_cpu_percent, app_cpu, overlay_ffmpeg_cpu, relay_ffmpeg_cpu,
+                autozoom_tap_cpu, autozoom_decoder_cpu, other_processes, auto_zoom_active, auto_zoom_mode,
+                auto_zoom_detect_ms, phase)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)''',
+            (time.time(), load, system_cpu, cpu['app'], cpu['overlay_ffmpeg'], cpu['relay_ffmpeg'],
+             cpu['autozoom_tap'], cpu['autozoom_decoder'], cpu['others'], int(auto_zoom_active),
+             auto_zoom_status['mode'], auto_zoom_status['detect_ms'], phase),
+        )
+
+def monitor_cpu():
+    # For finding out afterwards why a stream fell behind. Never stops the app.
+    sampler = CpuSampler()
+    while True:
+        try:
+            store_cpu_metric(sampler)
+        except Exception as e:
+            print(f"Could not record CPU use: {e}", flush=True)
+        time.sleep(cpu_metrics_interval_seconds)
 
 def watch_relay_progress(process, session_id):
     progress = {}
@@ -3212,6 +3273,7 @@ if __name__ == '__main__':
     check_auto_zoom_support()
     start_loading_auto_zoom_model()
     threading.Thread(target=monitor_stream, daemon=True).start()
+    threading.Thread(target=monitor_cpu, daemon=True).start()
     threading.Thread(target=tick_game_clock, daemon=True).start()
     threading.Thread(target=monitor_input_audio, daemon=True).start()
     if scoresheet_source():
