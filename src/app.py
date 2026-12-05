@@ -28,7 +28,7 @@ from scoresheets import GoalOverrides, GameNotStarted, GoalChangeKind, ManualGoa
 from goal_captions import Teams
 from upload_speed_test import AlreadyRunning, UnknownServer, UploadSpeedTest
 from autozoom import live as autozoom_live
-from cpu_metrics import CpuSampler, battery, cpu_per_video_second, system_load
+from cpu_metrics import CpuSampler, battery, cpu_per_video_second, system_load, thermal_pressure
 
 # config/ and data/ are in the repository, beside src/.
 repo_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -666,12 +666,14 @@ def initialize_metrics_database():
                     auto_zoom_detect_ms REAL,
                     phase TEXT,
                     battery_percent REAL,
-                    power_plugged INTEGER
+                    power_plugged INTEGER,
+                    thermal_pressure INTEGER
                 )
             ''')
             # Columns added later; a run's existing database gets them too.
             cpu_columns = {row[1] for row in connection.execute('PRAGMA table_info(cpu_metrics)')}
-            for column, column_type in (('battery_percent', 'REAL'), ('power_plugged', 'INTEGER')):
+            for column, column_type in (('battery_percent', 'REAL'), ('power_plugged', 'INTEGER'),
+                                        ('thermal_pressure', 'INTEGER')):
                 if column not in cpu_columns:
                     connection.execute(f'ALTER TABLE cpu_metrics ADD COLUMN {column} {column_type}')
             connection.execute('CREATE INDEX IF NOT EXISTS cpu_metrics_time ON cpu_metrics(timestamp)')
@@ -740,12 +742,12 @@ def store_cpu_metric(sampler):
             '''INSERT INTO cpu_metrics
                (timestamp, load_1m, system_cpu_percent, app_cpu, overlay_ffmpeg_cpu, relay_ffmpeg_cpu,
                 autozoom_tap_cpu, autozoom_decoder_cpu, other_processes, auto_zoom_active, auto_zoom_mode,
-                auto_zoom_detect_ms, phase, battery_percent, power_plugged)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)''',
+                auto_zoom_detect_ms, phase, battery_percent, power_plugged, thermal_pressure)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)''',
             (time.time(), load, system_cpu, cpu['app'], cpu['overlay_ffmpeg'], cpu['relay_ffmpeg'],
              cpu['autozoom_tap'], cpu['autozoom_decoder'], cpu['others'], int(auto_zoom_active),
              auto_zoom_status['mode'], auto_zoom_status['detect_ms'], phase, battery_percent,
-             None if power_plugged is None else int(power_plugged)),
+             None if power_plugged is None else int(power_plugged), thermal_pressure()),
         )
 
 def monitor_cpu():

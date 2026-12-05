@@ -117,5 +117,15 @@ class CpuPerVideoSecondTests(unittest.TestCase):
         self.assertEqual(cpu_metrics.cpu_per_video_second([(100.0, 200.0)], [], 10), [(100.0, None)])
 
 
+class ThermalPressureTests(unittest.TestCase):
+    def test_none_on_other_systems(self):
+        with mock.patch.object(cpu_metrics.sys, 'platform', 'linux'):
+            self.assertIsNone(cpu_metrics.thermal_pressure())
+
+    @unittest.skipUnless(sys.platform == 'darwin', 'macOS only')
+    def test_a_level_on_macos(self):
+        self.assertIn(cpu_metrics.thermal_pressure(), range(len(cpu_metrics.THERMAL_PRESSURE_LEVELS)))
+
+
 if __name__ == '__main__':
     unittest.main()

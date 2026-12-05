@@ -1,13 +1,17 @@
-"""CPU use of the app's own processes and the busiest others, and the
-battery, sampled every few seconds while the app runs, so a stream that falls
-behind can be traced to what was busy (or charging) at the time.
+"""CPU use of the app's own processes and the busiest others, the battery
+and (macOS only) the thermal pressure, sampled every few seconds while the
+app runs, so a stream that falls behind can be traced to what was busy (or
+charging, or hot) at the time.
 
 CPU percentages are of one core, as top and Activity Monitor show them: a
 process using two cores is 200%.
 """
 
 import bisect
+import ctypes
+import ctypes.util
 import os
+import sys
 
 import psutil
 
@@ -92,6 +96,39 @@ def battery():
         return None, None
     plugged = None if info.power_plugged is None else bool(info.power_plugged)
     return info.percent, plugged
+
+
+# macOS's thermal pressure levels (OSThermalPressureLevel), in order.
+THERMAL_PRESSURE_LEVELS = ('nominal', 'moderate', 'heavy', 'trapping', 'sleeping')
+_thermal_notify = {}
+
+
+def thermal_pressure():
+    """macOS's thermal pressure level: 0 nominal, 1 moderate, 2 heavy, 3
+    trapping, 4 sleeping. It's what powermetrics reports as "Current pressure
+    level", read without sudo from the notification macOS posts when it
+    changes. None on other systems, or if it can't be read. Costs nothing: it
+    reads a value macOS keeps.
+
+    It's a coarse, slow warning, not the CPU's speed: on an M2 Air on Dec 5 it
+    said heavy both with the performance cores held at 1.4 GHz (fast-charging)
+    and at 2.9 GHz (unplugged a few minutes later), and stayed heavy long
+    after."""
+    if sys.platform != 'darwin':
+        return None
+    try:
+        if 'token' not in _thermal_notify:
+            library = ctypes.CDLL(ctypes.util.find_library('System'))
+            token = ctypes.c_int()
+            if library.notify_register_check(b'com.apple.system.thermalpressurelevel', ctypes.byref(token)) != 0:
+                return None
+            _thermal_notify.update(library=library, token=token)
+        level = ctypes.c_uint64()
+        if _thermal_notify['library'].notify_get_state(_thermal_notify['token'], ctypes.byref(level)) != 0:
+            return None
+        return int(level.value)
+    except Exception:
+        return None
 
 
 def cpu_per_video_second(cpu_rows, relay_rows, interval):
