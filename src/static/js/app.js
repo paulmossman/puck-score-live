@@ -330,9 +330,6 @@ function drawRelayMetricsChart(samples) {
     const windowEnd = Date.now() / 1000;
     const windowSeconds = relayMetricsWindowMinutes * 60;
     const windowStart = windowEnd - windowSeconds;
-    const visibleHealthSamples = relayHealthSamples.filter((sample) => (
-        sample.timestamp >= windowStart && sample.timestamp <= windowEnd
-    ));
     const healthSymbols = { good: '✅', ok: '⚠️', bad: '🔻', noData: '❓' };
     const lanes = [
         {
@@ -346,17 +343,22 @@ function drawRelayMetricsChart(samples) {
             height: 56,
             maximum: Math.max(1, Math.ceil(Math.max(...samples.map((sample) => sample.send_mbps || 0)) * 2) / 2)
         },
-        relayRateLane(samples, 140),
-        cpuCostLane(212),
-        thermalLane(284)
+        relayRateLane(samples, 122),
+        cpuCostLane(194)
     ];
+    const healthRowTop = 84;
+    const thermalRowTop = 266;
 
     // The axis numbers go just right of the plot, in a margin as wide as the widest.
     const axisLabelGap = 4;
     const axisLabel = (lane, value) => value.toFixed(lane.maximum < 2 ? 1 : 0);
+    const axisValuesFor = (lane) => {
+        const minimum = lane.minimum || 0;
+        return [minimum, (minimum + lane.maximum) / 2, lane.maximum];
+    };
     context.font = '700 11px "Avenir Next", "Helvetica Neue", sans-serif';
     const axisLabelWidth = Math.max(...lanes.flatMap((lane) => (
-        [0, lane.maximum / 2, lane.maximum].map((value) => context.measureText(axisLabel(lane, value)).width)
+        axisValuesFor(lane).map((value) => context.measureText(axisLabel(lane, value)).width)
     )));
     const right = width - Math.ceil(axisLabelWidth) - axisLabelGap - 1;
     const chartWidth = Math.max(1, right - left);
@@ -364,21 +366,46 @@ function drawRelayMetricsChart(samples) {
 
     context.font = '700 11px "Avenir Next", "Helvetica Neue", sans-serif';
     context.lineWidth = 1;
-    const healthTitle = 'Overall stream health';
-    context.fillStyle = '#000';
-    context.fillText(healthTitle, 0, 90);
-    context.strokeStyle = 'rgba(31, 26, 23, 0.14)';
-    context.beginPath();
-    context.moveTo(left, 122);
-    context.lineTo(right, 122);
-    context.stroke();
-    const healthMarkerFontSize = Math.min(14, Math.max(8, chartWidth / Math.max(1, visibleHealthSamples.length) * 0.9));
-    context.font = `${healthMarkerFontSize}px "Apple Color Emoji", "Segoe UI Emoji", sans-serif`;
-    context.textAlign = 'center';
-    visibleHealthSamples.forEach((sample) => {
-        const x = left + (Math.max(0, Math.min(1, (sample.timestamp - windowStart) / windowSeconds)) * chartWidth);
-        context.fillText(healthSymbols[sample.status] || 'ℹ️', x, 124);
-    });
+    // A row of icons, one per sample, under a title: for values with only a few states.
+    const drawIconRow = (title, top, rowSamples, symbolFor) => {
+        context.font = '700 11px "Avenir Next", "Helvetica Neue", sans-serif';
+        context.textAlign = 'start';
+        context.fillStyle = '#000';
+        context.fillText(title, 0, top + 8);
+        const lineY = top + 24;
+        context.strokeStyle = 'rgba(31, 26, 23, 0.14)';
+        context.beginPath();
+        context.moveTo(left, lineY);
+        context.lineTo(right, lineY);
+        context.stroke();
+        const visible = rowSamples.filter((sample) => (
+            sample.timestamp >= windowStart && sample.timestamp <= windowEnd && symbolFor(sample)
+        ));
+        const markerFontSize = Math.min(14, Math.max(10, chartWidth / Math.max(1, visible.length) * 0.9));
+        context.font = `${markerFontSize}px "Apple Color Emoji", "Segoe UI Emoji", sans-serif`;
+        context.textAlign = 'center';
+        context.textBaseline = 'middle';
+        // Where icons would overlap, skip one unless it shows a change.
+        let lastX = -Infinity;
+        let lastSymbol = null;
+        visible.forEach((sample) => {
+            const x = left + (Math.max(0, Math.min(1, (sample.timestamp - windowStart) / windowSeconds)) * chartWidth);
+            const symbol = symbolFor(sample);
+            if (symbol === lastSymbol && x - lastX < markerFontSize * 1.2) {
+                return;
+            }
+            context.fillText(symbol, x, lineY);
+            lastX = x;
+            lastSymbol = symbol;
+        });
+        context.textBaseline = 'alphabetic';
+        context.textAlign = 'start';
+    };
+    drawIconRow('Overall stream health', healthRowTop, relayHealthSamples,
+        (sample) => healthSymbols[sample.status] || 'ℹ️');
+    const thermal = latestThermalPressure();
+    drawIconRow(`Thermal pressure: ${thermal === null ? 'n/a' : (thermalPressureNames[thermal] || String(thermal))}`,
+        thermalRowTop, cpuCostSamples, (sample) => thermalSymbol(sample.thermal_pressure));
     context.textAlign = 'start';
     context.font = '700 11px "Avenir Next", "Helvetica Neue", sans-serif';
     lanes.forEach((lane) => {
@@ -391,9 +418,10 @@ function drawRelayMetricsChart(samples) {
         context.strokeStyle = 'rgba(31, 26, 23, 0.14)';
         context.fillStyle = '#000';
         context.font = '700 11px "Avenir Next", "Helvetica Neue", sans-serif';
-        const axisValues = [0, lane.maximum / 2, lane.maximum];
-        axisValues.forEach((value) => {
-            const fraction = value / lane.maximum;
+        const minimum = lane.minimum || 0;
+        const span = lane.maximum - minimum;
+        axisValuesFor(lane).forEach((value) => {
+            const fraction = (value - minimum) / span;
             const y = plotBottom - (fraction * plotHeight);
             context.beginPath();
             context.moveTo(left, y);
@@ -411,7 +439,7 @@ function drawRelayMetricsChart(samples) {
             return {
                 value,
                 x: left + (Math.max(0, Math.min(1, (sample.timestamp - windowStart) / windowSeconds)) * chartWidth),
-                y: plotBottom - (Math.max(0, Math.min(lane.maximum, value)) / lane.maximum * plotHeight)
+                y: plotBottom - ((Math.max(minimum, Math.min(lane.maximum, value)) - minimum) / span * plotHeight)
             };
         };
 
@@ -419,10 +447,10 @@ function drawRelayMetricsChart(samples) {
             // Faint lines where the colour changes.
             context.setLineDash([3, 3]);
             [['marginal', lane.thresholds.marginal], ['bad', lane.thresholds.bad]].forEach(([level, value]) => {
-                if (value > lane.maximum) {
+                if (value > lane.maximum || value < minimum) {
                     return;
                 }
-                const y = plotBottom - (value / lane.maximum * plotHeight);
+                const y = plotBottom - ((value - minimum) / span * plotHeight);
                 context.strokeStyle = cpuCostColors[level];
                 context.globalAlpha = 0.45;
                 context.beginPath();
@@ -509,6 +537,8 @@ function relayRateLane(samples, top) {
         thresholds: relayRateThresholds,
         top,
         height: 56,
+        // 0.5 to 1.5, with 1.00 in the middle, unless the values go further.
+        minimum: Math.min(0.5, Math.floor(Math.min(0.5, ...values) * 2) / 2),
         maximum: Math.max(1.5, Math.ceil(Math.max(0, ...values) * 2) / 2)
     };
 }
@@ -516,21 +546,20 @@ function relayRateLane(samples, top) {
 // macOS's thermal pressure levels (cpu_metrics.THERMAL_PRESSURE_LEVELS).
 const thermalPressureNames = ['Nominal', 'Moderate', 'Heavy', 'Trapping', 'Sleeping'];
 
-function thermalLane(top) {
+const thermalPressureSymbols = ['🟢', '🟡', '🔴'];
+
+function thermalSymbol(level) {
+    if (typeof level !== 'number' || !Number.isFinite(level)) {
+        return null;
+    }
+    return thermalPressureSymbols[Math.min(level, thermalPressureSymbols.length - 1)];
+}
+
+function latestThermalPressure() {
     const values = cpuCostSamples
         .map((sample) => sample.thermal_pressure)
         .filter((value) => typeof value === 'number' && Number.isFinite(value));
-    const latest = values.length ? values[values.length - 1] : null;
-    return {
-        key: 'thermal_pressure',
-        title: 'Thermal pressure:',
-        latestValue: latest === null ? 'n/a' : (thermalPressureNames[latest] || String(latest)),
-        samples: cpuCostSamples,
-        colorFor: (value) => cpuCostColors[value >= 2 ? 'bad' : (value >= 1 ? 'marginal' : 'good')],
-        top,
-        height: 56,
-        maximum: Math.max(2, ...values)
-    };
+    return values.length ? values[values.length - 1] : null;
 }
 
 function cpuCostLane(top) {
@@ -547,6 +576,9 @@ function cpuCostLane(top) {
         thresholds: cpuCostThresholds,
         top,
         height: 56,
+        // It rarely goes below 150 (about 115 with auto-zoom off), so start
+        // there unless a lower value is shown.
+        minimum: Math.min(150, Math.floor(Math.min(150, ...values) / 50) * 50),
         maximum: Math.max(300, Math.ceil(Math.max(0, ...values) / 50) * 50)
     };
 }
