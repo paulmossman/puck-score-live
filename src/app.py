@@ -3093,8 +3093,6 @@ def stream_metrics():
                     (cutoff,),
                 ).fetchone()
                 session_id = latest_session[0] if latest_session else None
-            if not session_id:
-                return jsonify({'session_id': None, 'samples': []})
             rows = connection.execute(
                 '''SELECT timestamp, out_time_seconds, total_size_bytes, speed,
                           ffmpeg_bitrate_kbps, send_mbps
@@ -3102,7 +3100,7 @@ def stream_metrics():
                    WHERE session_id = ? AND timestamp >= ?
                    ORDER BY timestamp''',
                 (session_id, cutoff),
-            ).fetchall()
+            ).fetchall() if session_id else []
             cpu_rows = connection.execute(
                 '''SELECT timestamp, overlay_ffmpeg_cpu, thermal_pressure FROM cpu_metrics
                    WHERE timestamp >= ? ORDER BY timestamp''',
@@ -3111,23 +3109,23 @@ def stream_metrics():
     except sqlite3.Error as e:
         return jsonify({'session_id': session_id, 'samples': [], 'error': str(e)}), 503
 
-    # Only CPU samples within this relay session; the relay's own progress
-    # (out_time) restarts with each session.
+    # Every CPU sample, so the chart shows whenever the app runs; CPU per
+    # video second only within this relay session, since the relay's own
+    # progress (out_time) restarts with each session.
     first_relay_time = rows[0][0] if rows else None
     last_relay_time = rows[-1][0] if rows else None
-    session_cpu_rows = [
-        row for row in cpu_rows
-        if first_relay_time is not None and first_relay_time <= row[0] <= last_relay_time + cpu_metrics_interval_seconds
-    ]
     cpu_samples = [
-        {'timestamp': timestamp, 'cpu_per_video_second': value, 'thermal_pressure': row[2]}
+        {'timestamp': timestamp,
+         'cpu_per_video_second': value if first_relay_time is not None
+         and first_relay_time <= timestamp <= last_relay_time + cpu_metrics_interval_seconds else None,
+         'thermal_pressure': row[2]}
         for (timestamp, value), row in zip(
             cpu_per_video_second(
-                [(row[0], row[1]) for row in session_cpu_rows],
+                [(row[0], row[1]) for row in cpu_rows],
                 [(row[0], row[1]) for row in rows],
                 cpu_metrics_interval_seconds,
             ),
-            session_cpu_rows,
+            cpu_rows,
         )
     ]
     rates = relay_rates([(row[0], row[1]) for row in rows], relay_rate_window_seconds)

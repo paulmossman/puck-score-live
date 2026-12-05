@@ -309,14 +309,20 @@ function drawRelayMetricsChart(samples) {
     // body's CSS zoom, so it is only used to keep the backing store sharp.
     const width = canvas.clientWidth;
     const height = canvas.clientHeight;
-    if (!width || !samples.length) {
+    // Drawn whenever the app runs: the relay's samples are only there while
+    // streaming to YouTube, the CPU samples always.
+    const latestTimestamp = Math.max(
+        samples.length ? samples[samples.length - 1].timestamp : 0,
+        cpuCostSamples.length ? cpuCostSamples[cpuCostSamples.length - 1].timestamp : 0
+    );
+    if (!width || !latestTimestamp) {
         return;
     }
+    const latestRelaySample = samples.length ? samples[samples.length - 1] : {};
 
-    const latestSampleTime = new Date(samples[samples.length - 1].timestamp * 1000);
     const sampleTimeText = new Intl.DateTimeFormat(undefined, {
         timeStyle: 'medium'
-    }).format(latestSampleTime);
+    }).format(new Date(latestTimestamp * 1000));
     document.getElementById('relay-metrics-sample-time').textContent = sampleTimeText;
 
     const pixelRatio = (window.devicePixelRatio || 1) * (canvas.getBoundingClientRect().width / width);
@@ -335,13 +341,13 @@ function drawRelayMetricsChart(samples) {
         {
             key: 'send_mbps',
             title: 'Output:',
-            latestValue: typeof samples[samples.length - 1].send_mbps === 'number'
-                ? `${samples[samples.length - 1].send_mbps.toFixed(2)} Mbps`
+            latestValue: typeof latestRelaySample.send_mbps === 'number'
+                ? `${latestRelaySample.send_mbps.toFixed(2)} Mbps`
                 : 'n/a',
             color: '#c45132',
             top: 12,
             height: 56,
-            maximum: Math.max(1, Math.ceil(Math.max(...samples.map((sample) => sample.send_mbps || 0)) * 2) / 2)
+            maximum: Math.max(1, Math.ceil(Math.max(0, ...samples.map((sample) => sample.send_mbps || 0)) * 2) / 2)
         },
         relayRateLane(samples, 122),
         cpuCostLane(194)
@@ -597,12 +603,11 @@ async function loadRelayMetrics() {
             cpuCostThresholds = data.cpu_per_video_second_thresholds;
         }
         const panel = document.getElementById('relay-metrics');
-        panel.classList.toggle('is-hidden', relayMetricSamples.length === 0);
-        if (!relayMetricSamples.length) {
-            return;
+        const empty = !relayMetricSamples.length && !cpuCostSamples.length;
+        panel.classList.toggle('is-hidden', empty);
+        if (!empty) {
+            drawRelayMetricsChart(relayMetricSamples);
         }
-
-        drawRelayMetricsChart(relayMetricSamples);
     } catch (error) {
         console.warn('Could not load relay metrics', error);
     }
@@ -711,9 +716,7 @@ function recordYouTubeHealthSample(activeDestination) {
     const timestamp = Date.now() / 1000;
     relayHealthSamples.push({ timestamp, status });
     relayHealthSamples = relayHealthSamples.filter((sample) => timestamp - sample.timestamp <= 86400);
-    if (relayMetricSamples.length) {
-        drawRelayMetricsChart(relayMetricSamples);
-    }
+    drawRelayMetricsChart(relayMetricSamples);
 }
 
 async function loadYouTubeStatus(recordHealthSample = false) {
