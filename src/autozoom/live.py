@@ -262,15 +262,24 @@ def free_port():
 
 
 # -- the crop ------------------------------------------------------------------
+# The zoom's scaling method. lanczos is sharper, but costs several times as
+# much CPU, which a fanless laptop can't keep up for a whole period.
+CROP_SCALE_FLAGS = 'bicubic'
+
+
 def crop_chain(input_label, output_label, width, height, zmq_port):
     """The overlay FFmpeg's crop stage: the zmq filter that receives the crop
     commands, then an exact (sub-pixel) crop that ends at the camera's
-    resolution, so the overlay after it is unchanged. yuv444p so odd offsets
-    keep the colour lined up."""
-    return ('[{i}]zmq=bind_address=tcp\\\\://127.0.0.1\\\\:{port},format=yuv444p,'
-            'crop@zoom=w={w}:h={h}:x=0:y=0:exact=1,scale@zs=w={w}:h={h}:flags=lanczos,'
+    resolution, so the overlay after it is unchanged.
+
+    It runs on every frame at full resolution, so it's kept cheap: bicubic,
+    not lanczos, and the camera's own yuv420p, not yuv444p. In yuv420p an odd
+    offset puts the colour up to one pixel off the brightness, which can't be
+    seen after the stream's compression."""
+    return ('[{i}]zmq=bind_address=tcp\\\\://127.0.0.1\\\\:{port},'
+            'crop@zoom=w={w}:h={h}:x=0:y=0:exact=1,scale@zs=w={w}:h={h}:flags={flags},'
             'crop@fine=w={w}:h={h}:x=0:y=0:exact=1,setsar=1[{o}]').format(
-                i=input_label, o=output_label, w=width, h=height, port=zmq_port)
+                i=input_label, o=output_label, w=width, h=height, port=zmq_port, flags=CROP_SCALE_FLAGS)
 
 
 def crop_commands(box, width, height):
