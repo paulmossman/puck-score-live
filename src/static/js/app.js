@@ -346,18 +346,9 @@ function drawRelayMetricsChart(samples) {
             height: 56,
             maximum: Math.max(1, Math.ceil(Math.max(...samples.map((sample) => sample.send_mbps || 0)) * 2) / 2)
         },
-        {
-            key: 'speed',
-            title: 'Speed:',
-            latestValue: typeof samples[samples.length - 1].speed === 'number'
-                ? `${samples[samples.length - 1].speed.toFixed(2)}x`
-                : 'n/a',
-            color: '#087f70',
-            top: 140,
-            height: 56,
-            maximum: Math.max(1.5, Math.ceil(Math.max(...samples.map((sample) => sample.speed || 0)) * 2) / 2)
-        },
-        cpuCostLane(212)
+        relayRateLane(samples, 140),
+        cpuCostLane(212),
+        thermalLane(284)
     ];
 
     // The axis numbers go just right of the plot, in a margin as wide as the widest.
@@ -493,6 +484,55 @@ function cpuCostLevel(value) {
     return value >= cpuCostThresholds.marginal ? 'marginal' : 'good';
 }
 
+// Below 1.00 the stream is falling behind; above, it's catching up. Kept up,
+// the 30 s rate stays within 0.01 of 1.00. On Dec 5 YouTube reported "not
+// receiving enough video" from about 0.94, and the game fell to 0.70-0.89.
+const relayRateThresholds = { marginal: 0.98, bad: 0.93 };
+
+function relayRateLevel(value) {
+    if (value < relayRateThresholds.bad) {
+        return 'bad';
+    }
+    return value < relayRateThresholds.marginal ? 'marginal' : 'good';
+}
+
+function relayRateLane(samples, top) {
+    const values = samples
+        .map((sample) => sample.relay_rate)
+        .filter((value) => typeof value === 'number' && Number.isFinite(value));
+    const latest = values.length ? values[values.length - 1] : null;
+    return {
+        key: 'relay_rate',
+        title: 'Relay rate:',
+        latestValue: latest === null ? 'n/a' : `${latest.toFixed(2)}x`,
+        colorFor: (value) => cpuCostColors[relayRateLevel(value)],
+        thresholds: relayRateThresholds,
+        top,
+        height: 56,
+        maximum: Math.max(1.5, Math.ceil(Math.max(0, ...values) * 2) / 2)
+    };
+}
+
+// macOS's thermal pressure levels (cpu_metrics.THERMAL_PRESSURE_LEVELS).
+const thermalPressureNames = ['Nominal', 'Moderate', 'Heavy', 'Trapping', 'Sleeping'];
+
+function thermalLane(top) {
+    const values = cpuCostSamples
+        .map((sample) => sample.thermal_pressure)
+        .filter((value) => typeof value === 'number' && Number.isFinite(value));
+    const latest = values.length ? values[values.length - 1] : null;
+    return {
+        key: 'thermal_pressure',
+        title: 'Thermal pressure:',
+        latestValue: latest === null ? 'n/a' : (thermalPressureNames[latest] || String(latest)),
+        samples: cpuCostSamples,
+        colorFor: (value) => cpuCostColors[value >= 2 ? 'bad' : (value >= 1 ? 'marginal' : 'good')],
+        top,
+        height: 56,
+        maximum: Math.max(2, ...values)
+    };
+}
+
 function cpuCostLane(top) {
     const values = cpuCostSamples
         .map((sample) => sample.cpu_per_video_second)
@@ -542,7 +582,7 @@ function updateRelayMetricsWindowLabels() {
     document.querySelector('#relay-metrics-window').setAttribute('aria-valuetext', `${minutes} minutes`);
     document.querySelector('#relay-metrics-chart').setAttribute(
         'aria-label',
-        `Relay output, overall stream health, speed, and encode CPU per video second over the last ${minutes} minutes`
+        `Relay output, overall stream health, relay rate, encode CPU per video second, and thermal pressure over the last ${minutes} minutes`
     );
 }
 

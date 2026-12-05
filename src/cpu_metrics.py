@@ -98,6 +98,28 @@ def battery():
     return info.percent, plugged
 
 
+def relay_rates(relay_rows, window):
+    """The relay's rate for each relay sample: seconds of video it sent per
+    second over the window seconds before it. 1.00 keeps up; below 1.00 the
+    stream is falling behind; above, it's catching up a backlog. (FFmpeg's
+    own speed= is the average since the relay started, so after a while it
+    hardly moves.)
+
+    relay_rows: (timestamp, out_time in seconds), sorted by time and from one
+    relay session. Returns [value or None], one per row: None until the rows
+    cover half the window, or without an out_time.
+    """
+    times = [row[0] for row in relay_rows]
+    result = []
+    for timestamp, out_time in relay_rows:
+        value = None
+        start = relay_rows[bisect.bisect_left(times, timestamp - window)]
+        if out_time is not None and start[1] is not None and timestamp - start[0] >= window / 2.0:
+            value = (out_time - start[1]) / (timestamp - start[0])
+        result.append(value)
+    return result
+
+
 # macOS's thermal pressure levels (OSThermalPressureLevel), in order.
 THERMAL_PRESSURE_LEVELS = ('nominal', 'moderate', 'heavy', 'trapping', 'sleeping')
 _thermal_notify = {}

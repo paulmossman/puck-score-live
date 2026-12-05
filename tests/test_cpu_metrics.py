@@ -117,6 +117,29 @@ class CpuPerVideoSecondTests(unittest.TestCase):
         self.assertEqual(cpu_metrics.cpu_per_video_second([(100.0, 200.0)], [], 10), [(100.0, None)])
 
 
+class RelayRatesTests(unittest.TestCase):
+    def test_keeping_up_is_one(self):
+        rows = [(t, 100.0 + t) for t in range(0, 61, 5)]
+        rates = cpu_metrics.relay_rates(rows, 30)
+        self.assertAlmostEqual(rates[-1], 1.0)
+
+    def test_falling_behind_shows_within_the_window(self):
+        # Kept up for a minute, then managed 0.8 s of video a second.
+        rows = [(t, float(t)) for t in range(0, 61, 5)]
+        rows += [(60 + t, 60 + 0.8 * t) for t in range(5, 31, 5)]
+        self.assertAlmostEqual(cpu_metrics.relay_rates(rows, 30)[-1], 0.8)
+
+    def test_none_until_half_the_window_is_covered(self):
+        rows = [(t, float(t)) for t in range(0, 31, 5)]
+        rates = cpu_metrics.relay_rates(rows, 30)
+        self.assertEqual(rates[:3], [None, None, None])
+        self.assertAlmostEqual(rates[3], 1.0)
+
+    def test_none_without_an_out_time(self):
+        rows = [(0, 0.0), (20, None), (40, 40.0)]
+        self.assertEqual(cpu_metrics.relay_rates(rows, 30)[1], None)
+
+
 class ThermalPressureTests(unittest.TestCase):
     def test_none_on_other_systems(self):
         with mock.patch.object(cpu_metrics.sys, 'platform', 'linux'):

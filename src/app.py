@@ -28,7 +28,7 @@ from scoresheets import GoalOverrides, GameNotStarted, GoalChangeKind, ManualGoa
 from goal_captions import Teams
 from upload_speed_test import AlreadyRunning, UnknownServer, UploadSpeedTest
 from autozoom import live as autozoom_live
-from cpu_metrics import CpuSampler, battery, cpu_per_video_second, system_load, thermal_pressure
+from cpu_metrics import CpuSampler, battery, cpu_per_video_second, relay_rates, system_load, thermal_pressure
 
 # config/ and data/ are in the repository, beside src/.
 repo_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -304,6 +304,9 @@ cpu_metrics_interval_seconds = 10
 # behind (Dec 4 game). Another machine or output resolution will differ.
 cpu_per_video_second_marginal = 220
 cpu_per_video_second_bad = 250
+# The relay rate in the UI's chart is over this many seconds: long enough to
+# smooth out the relay's bursts, short enough to show falling behind at once.
+relay_rate_window_seconds = 30
 google_client_secret_paths = [
     os.path.join(config_dir, 'google_oauth_client_secret.json'),
     os.path.join(config_dir, 'client_secret.json'),
@@ -3072,7 +3075,7 @@ def stream_metrics():
                 (session_id, cutoff),
             ).fetchall()
             cpu_rows = connection.execute(
-                '''SELECT timestamp, overlay_ffmpeg_cpu FROM cpu_metrics
+                '''SELECT timestamp, overlay_ffmpeg_cpu, thermal_pressure FROM cpu_metrics
                    WHERE timestamp >= ? ORDER BY timestamp''',
                 (cutoff,),
             ).fetchall()
@@ -3083,15 +3086,22 @@ def stream_metrics():
     # (out_time) restarts with each session.
     first_relay_time = rows[0][0] if rows else None
     last_relay_time = rows[-1][0] if rows else None
+    session_cpu_rows = [
+        row for row in cpu_rows
+        if first_relay_time is not None and first_relay_time <= row[0] <= last_relay_time + cpu_metrics_interval_seconds
+    ]
     cpu_samples = [
-        {'timestamp': timestamp, 'cpu_per_video_second': value}
-        for timestamp, value in cpu_per_video_second(
-            [row for row in cpu_rows
-             if first_relay_time is not None and first_relay_time <= row[0] <= last_relay_time + cpu_metrics_interval_seconds],
-            [(row[0], row[1]) for row in rows],
-            cpu_metrics_interval_seconds,
+        {'timestamp': timestamp, 'cpu_per_video_second': value, 'thermal_pressure': row[2]}
+        for (timestamp, value), row in zip(
+            cpu_per_video_second(
+                [(row[0], row[1]) for row in session_cpu_rows],
+                [(row[0], row[1]) for row in rows],
+                cpu_metrics_interval_seconds,
+            ),
+            session_cpu_rows,
         )
     ]
+    rates = relay_rates([(row[0], row[1]) for row in rows], relay_rate_window_seconds)
 
     samples = [
         {
@@ -3099,10 +3109,11 @@ def stream_metrics():
             'out_time_seconds': row[1],
             'total_size_bytes': row[2],
             'speed': row[3],
+            'relay_rate': rate,
             'ffmpeg_bitrate_kbps': row[4],
             'send_mbps': row[5],
         }
-        for row in rows
+        for row, rate in zip(rows, rates)
     ]
     if len(samples) > 301:
         step = (len(samples) - 1) / 300
