@@ -153,18 +153,20 @@ def thermal_pressure():
         return None
 
 
-def cpu_per_video_second(cpu_rows, relay_rows, interval):
+def cpu_per_video_second(cpu_rows, relay_rows, interval, max_gap=5.0):
     """The main (overlay) FFmpeg's CPU % per second of video it produced, for
     each CPU sample: its CPU % over the interval before the sample, divided by
-    the relay's progress (seconds of video per second) over the same interval.
+    the progress (seconds of video per second) over the same interval, of the
+    relay or of the overlay FFmpeg itself.
     The same video costing more CPU time means slower cores: heat, or other
     load pushing FFmpeg onto the efficiency cores.
 
     cpu_rows: (timestamp, overlay CPU %), relay_rows: (timestamp, relay
-    out_time in seconds), both sorted by time and from one relay session.
-    Returns [(timestamp, value or None)]. None where there's no CPU reading,
-    the relay doesn't cover the whole interval, or it has nearly stopped (then
-    the network, not the CPU, is likely the cause).
+    out_time in seconds), both sorted by time and from one session. Returns
+    [(timestamp, value or None)]. None where there's no CPU reading, the
+    progress doesn't cover the whole interval (no progress row within max_gap
+    seconds of either end), or it has nearly stopped (then the network, not
+    the CPU, is likely the cause).
     """
     times = [row[0] for row in relay_rows]
 
@@ -179,9 +181,25 @@ def cpu_per_video_second(cpu_rows, relay_rows, interval):
         value = None
         start_time, start_out = out_time_at(timestamp - interval)
         end_time, end_out = out_time_at(timestamp)
-        if cpu is not None and start_time is not None and end_time is not None and end_time > start_time:
+        if (cpu is not None and start_time is not None and end_time is not None and end_time > start_time
+                and timestamp - end_time <= max_gap and timestamp - interval - start_time <= max_gap):
             rate = (end_out - start_out) / (end_time - start_time)
             if rate >= 0.1:
                 value = cpu / rate
         result.append((timestamp, value))
     return result
+
+
+def cpu_per_video_second_by_source(cpu_rows, sources, interval):
+    """cpu_per_video_second from the first source that covers each CPU sample.
+    sources: [(name, [rows of one session, ...])], in order of preference;
+    e.g. the relay (what YouTube receives) before the overlay FFmpeg's own
+    progress (known before going live). Returns [(timestamp, value or None,
+    source name or None)], one per CPU sample."""
+    found = {}
+    for name, sessions in sources:
+        for rows in sessions:
+            for timestamp, value in cpu_per_video_second(cpu_rows, rows, interval):
+                if value is not None and timestamp not in found:
+                    found[timestamp] = (value, name)
+    return [(timestamp,) + found.get(timestamp, (None, None)) for timestamp, _ in cpu_rows]

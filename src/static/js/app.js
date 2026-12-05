@@ -573,10 +573,13 @@ function cpuCostLane(top) {
         .map((sample) => sample.cpu_per_video_second)
         .filter((value) => typeof value === 'number' && Number.isFinite(value));
     const latest = values.length ? values[values.length - 1] : null;
+    // From the relay while live on YouTube, otherwise the encoder's own progress.
+    const measured = cpuCostSamples.filter((sample) => typeof sample.cpu_per_video_second === 'number');
+    const fromEncoder = measured.length && measured[measured.length - 1].cpu_per_video_second_source === 'encoder';
     return {
         key: 'cpu_per_video_second',
         title: 'Encode CPU per video second:',
-        latestValue: latest === null ? 'n/a' : `${Math.round(latest)}%`,
+        latestValue: latest === null ? 'n/a' : `${Math.round(latest)}%${fromEncoder ? ' (encoder, not live)' : ''}`,
         samples: cpuCostSamples,
         colorFor: (value) => cpuCostColors[cpuCostLevel(value)],
         thresholds: cpuCostThresholds,

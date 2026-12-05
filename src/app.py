@@ -28,7 +28,7 @@ from scoresheets import GoalOverrides, GameNotStarted, GoalChangeKind, ManualGoa
 from goal_captions import Teams
 from upload_speed_test import AlreadyRunning, UnknownServer, UploadSpeedTest
 from autozoom import live as autozoom_live
-from cpu_metrics import CpuSampler, battery, cpu_per_video_second, relay_rates, system_load, thermal_pressure
+from cpu_metrics import CpuSampler, battery, cpu_per_video_second_by_source, relay_rates, system_load, thermal_pressure
 
 # config/ and data/ are in the repository, beside src/.
 repo_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -651,6 +651,18 @@ def initialize_metrics_database():
             connection.execute(
                 'CREATE INDEX IF NOT EXISTS relay_metrics_session_time ON relay_metrics(session_id, timestamp)'
             )
+            # The overlay FFmpeg's own progress, about once a second, so its
+            # rate (and the CPU per second of video) is known before going
+            # live on YouTube. Each FFmpeg start is a new session.
+            connection.execute('''
+                CREATE TABLE IF NOT EXISTS encoder_metrics (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    timestamp REAL NOT NULL,
+                    session_id TEXT NOT NULL,
+                    out_time_seconds REAL
+                )
+            ''')
+            connection.execute('CREATE INDEX IF NOT EXISTS encoder_metrics_time ON encoder_metrics(timestamp)')
             # CPU use, every cpu_metrics_interval_seconds (cpu_metrics.py).
             connection.execute('''
                 CREATE TABLE IF NOT EXISTS cpu_metrics (
@@ -684,11 +696,7 @@ def initialize_metrics_database():
 
 def store_relay_metric(session_id, progress, previous_sample):
     now = time.time()
-    out_time_seconds = parse_ffmpeg_time(progress.get('out_time'))
-    if out_time_seconds is None:
-        out_time_seconds = parse_ffmpeg_progress_value(progress, 'out_time_us')
-        if out_time_seconds is not None:
-            out_time_seconds /= 1_000_000
+    out_time_seconds = progress_out_time(progress)
 
     total_size = parse_ffmpeg_progress_value(progress, 'total_size')
     total_size_bytes = int(total_size) if total_size is not None else None
@@ -777,6 +785,43 @@ def watch_relay_progress(process, session_id):
             except sqlite3.Error as e:
                 print(f"Could not store relay metrics: {e}", flush=True)
             progress = {}
+
+def progress_out_time(progress):
+    out_time = parse_ffmpeg_time(progress.get('out_time'))
+    if out_time is None:
+        out_time = parse_ffmpeg_progress_value(progress, 'out_time_us')
+        if out_time is not None:
+            out_time /= 1_000_000
+    return out_time
+
+def watch_encoder_progress(process, session_id):
+    # The overlay FFmpeg reports progress every stats period (0.05 s, for its
+    # stdin commands); store about one a second. Must keep reading until it
+    # exits, or FFmpeg blocks on a full pipe.
+    progress = {}
+    last_stored = 0.0
+    for line in process.stdout:
+        key, separator, value = line.strip().partition('=')
+        if not separator:
+            continue
+        progress[key] = value
+        if key != 'progress':
+            continue
+        now = time.time()
+        out_time = progress_out_time(progress)
+        progress = {}
+        if out_time is None or now - last_stored < 1.0:
+            continue
+        last_stored = now
+        try:
+            initialize_metrics_database()
+            with sqlite3.connect(metrics_database_path, timeout=5) as connection:
+                connection.execute(
+                    'INSERT INTO encoder_metrics (timestamp, session_id, out_time_seconds) VALUES (?, ?, ?)',
+                    (now, session_id, out_time),
+                )
+        except sqlite3.Error as e:
+            print(f"Could not store encoder metrics: {e}", flush=True)
 
 def current_overlay_text():
     left_team = state['left_team'] or 'Left'
@@ -2350,6 +2395,7 @@ def run_ffmpeg(probe=True):
             # play_celebrate_audio to land together.
             '-nostats',
             '-stats_period', '0.05',
+            '-progress', 'pipe:1',
             *video_input,
             '-filter_complex', filter_complex,
             '-map', '[v_program]',
@@ -2385,10 +2431,13 @@ def run_ffmpeg(probe=True):
         ffmpeg_process = subprocess.Popen(
             cmd,
             stdin=subprocess.PIPE,
-            stdout=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
         )
+        threading.Thread(
+            target=watch_encoder_progress, args=(ffmpeg_process, uuid.uuid4().hex), daemon=True,
+        ).start()
         
         started_at = time.monotonic()
         if auto_zoom:
@@ -3082,9 +3131,13 @@ def stream_metrics():
     with relay_metrics_lock:
         session_id = relay_metrics_session_id
 
+    # Shown whenever the app runs: the CPU, thermal and encoder measurements
+    # don't need YouTube. The relay's lanes are empty until it's live.
     try:
         initialize_metrics_database()
         cutoff = time.time() - (duration_minutes * 60)
+        # From one interval earlier, so the first CPU sample has a rate.
+        progress_cutoff = cutoff - cpu_metrics_interval_seconds - 5
         with sqlite3.connect(metrics_database_path, timeout=5) as connection:
             if not session_id:
                 latest_session = connection.execute(
@@ -3101,6 +3154,16 @@ def stream_metrics():
                    ORDER BY timestamp''',
                 (session_id, cutoff),
             ).fetchall() if session_id else []
+            relay_progress = connection.execute(
+                '''SELECT session_id, timestamp, out_time_seconds FROM relay_metrics
+                   WHERE timestamp >= ? ORDER BY timestamp''',
+                (progress_cutoff,),
+            ).fetchall()
+            encoder_progress = connection.execute(
+                '''SELECT session_id, timestamp, out_time_seconds FROM encoder_metrics
+                   WHERE timestamp >= ? ORDER BY timestamp''',
+                (progress_cutoff,),
+            ).fetchall()
             cpu_rows = connection.execute(
                 '''SELECT timestamp, overlay_ffmpeg_cpu, thermal_pressure FROM cpu_metrics
                    WHERE timestamp >= ? ORDER BY timestamp''',
@@ -3109,20 +3172,22 @@ def stream_metrics():
     except sqlite3.Error as e:
         return jsonify({'session_id': session_id, 'samples': [], 'error': str(e)}), 503
 
-    # Every CPU sample, so the chart shows whenever the app runs; CPU per
-    # video second only within this relay session, since the relay's own
-    # progress (out_time) restarts with each session.
-    first_relay_time = rows[0][0] if rows else None
-    last_relay_time = rows[-1][0] if rows else None
+    def sessions(progress_rows):
+        # Each FFmpeg's out_time starts again from 0.
+        by_session = {}
+        for row_session, timestamp, out_time in progress_rows:
+            by_session.setdefault(row_session, []).append((timestamp, out_time))
+        return list(by_session.values())
+
+    # CPU per video second from the relay while it's live (what YouTube
+    # receives), otherwise from the overlay FFmpeg's own progress.
     cpu_samples = [
-        {'timestamp': timestamp,
-         'cpu_per_video_second': value if first_relay_time is not None
-         and first_relay_time <= timestamp <= last_relay_time + cpu_metrics_interval_seconds else None,
+        {'timestamp': timestamp, 'cpu_per_video_second': value, 'cpu_per_video_second_source': source,
          'thermal_pressure': row[2]}
-        for (timestamp, value), row in zip(
-            cpu_per_video_second(
+        for (timestamp, value, source), row in zip(
+            cpu_per_video_second_by_source(
                 [(row[0], row[1]) for row in cpu_rows],
-                [(row[0], row[1]) for row in rows],
+                [('relay', sessions(relay_progress)), ('encoder', sessions(encoder_progress))],
                 cpu_metrics_interval_seconds,
             ),
             cpu_rows,

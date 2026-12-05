@@ -116,6 +116,35 @@ class CpuPerVideoSecondTests(unittest.TestCase):
     def test_no_relay_samples(self):
         self.assertEqual(cpu_metrics.cpu_per_video_second([(100.0, 200.0)], [], 10), [(100.0, None)])
 
+    def test_none_after_the_progress_ends(self):
+        # The relay stopped at 100: later samples aren't measured from its last rows.
+        result = cpu_metrics.cpu_per_video_second([(100.0, 200.0), (130.0, 200.0)], self.relay(80, 100, 1.0), 10)
+        self.assertAlmostEqual(result[0][1], 200.0)
+        self.assertIsNone(result[1][1])
+
+
+class CpuPerVideoSecondBySourceTests(unittest.TestCase):
+    def progress(self, start, end, rate):
+        return [(float(t), (t - start) * rate) for t in range(start, end + 1)]
+
+    def test_the_relay_first_then_the_encoder(self):
+        relay = [self.progress(100, 200, 0.8)]                  # live on YouTube from 100 to 200
+        encoder = [self.progress(0, 300, 1.0)]                  # the stream came in at 0
+        cpu = [(50.0, 200.0), (150.0, 200.0), (250.0, 200.0)]
+        result = cpu_metrics.cpu_per_video_second_by_source(cpu, [('relay', relay), ('encoder', encoder)], 10)
+        self.assertEqual([(t, round(v), source) for t, v, source in result],
+                         [(50.0, 200, 'encoder'), (150.0, 250, 'relay'), (250.0, 200, 'encoder')])
+
+    def test_each_session_on_its_own(self):
+        # FFmpeg restarted at 100: its out_time starts again from 0.
+        encoder = [self.progress(0, 95, 1.0), self.progress(100, 200, 1.0)]
+        result = cpu_metrics.cpu_per_video_second_by_source([(50.0, 200.0), (150.0, 200.0)], [('encoder', encoder)], 10)
+        self.assertEqual([round(v) for _, v, _ in result], [200, 200])
+
+    def test_nothing_covers_it(self):
+        result = cpu_metrics.cpu_per_video_second_by_source([(50.0, 200.0)], [('relay', []), ('encoder', [])], 10)
+        self.assertEqual(result, [(50.0, None, None)])
+
 
 class RelayRatesTests(unittest.TestCase):
     def test_keeping_up_is_one(self):
