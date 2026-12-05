@@ -996,6 +996,38 @@ def program_video_rate_options():
     max_bitrate = f'{youtube_max_bitrate_kbps}k'
     return ['-maxrate', max_bitrate, '-bufsize', max_bitrate]
 
+# The WebRTC preview's H.264 encoder: the Mac's media engine (VideoToolbox)
+# where FFmpeg has it and it works, otherwise x264 on the CPU. The preview is
+# only seen locally, so it's the safe place to save CPU: on an M2 Air a 1080p
+# x264 encode takes roughly half a core, and much more once heat throttles the
+# CPU. Checked once, at the first stream.
+preview_hardware_encoder = None    # None: not checked yet
+
+def preview_uses_hardware_encoder():
+    global preview_hardware_encoder
+    if preview_hardware_encoder is None:
+        try:
+            # A tenth of a second of a tiny picture: fails quickly where the
+            # encoder isn't built in or the hardware isn't there.
+            result = subprocess.run(
+                ['ffmpeg', '-hide_banner', '-v', 'error', '-f', 'lavfi', '-i', 'color=s=256x144:r=30:d=0.1',
+                 '-pix_fmt', 'yuv420p', '-c:v', 'h264_videotoolbox', '-f', 'null', '-'],
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10,
+            )
+            preview_hardware_encoder = result.returncode == 0
+        except (OSError, subprocess.SubprocessError):
+            preview_hardware_encoder = False
+        print(f"Preview encoder: {'h264_videotoolbox (hardware)' if preview_hardware_encoder else 'libx264'}", flush=True)
+    return preview_hardware_encoder
+
+def preview_video_encoder_options():
+    if preview_uses_hardware_encoder():
+        # VideoToolbox has no quality-based mode like x264's default, so it
+        # needs a bitrate; the preview goes over the LAN, so be generous.
+        return ['-c:v', 'h264_videotoolbox', '-pix_fmt', 'yuv420p', '-realtime', '1', '-prio_speed', '1',
+                '-b:v', '6M']
+    return ['-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-preset', 'veryfast', '-tune', 'zerolatency']
+
 def set_youtube_output_limits(max_height, max_bitrate_kbps):
     # Restarts the overlay FFmpeg (and with it the relay) when the stream is
     # running, since the caps are part of its x264 encode and filter graph.
@@ -2337,10 +2369,7 @@ def run_ffmpeg(probe=True):
             program_output_url,
             '-map', '[v_webrtc]',
             '-map', '[a_webrtc]',
-            '-c:v', 'libx264',
-            '-pix_fmt', 'yuv420p',
-            '-preset', 'veryfast',
-            '-tune', 'zerolatency',
+            *preview_video_encoder_options(),
             '-g', '30',
             '-keyint_min', '30',
             '-sc_threshold', '0',
