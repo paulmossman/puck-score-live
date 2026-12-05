@@ -87,5 +87,35 @@ class BatteryTests(unittest.TestCase):
 
 
 
+class CpuPerVideoSecondTests(unittest.TestCase):
+    # Relay progress once a second: out_time advances `rate` seconds per second.
+    def relay(self, start, end, rate, out_start=0.0):
+        return [(float(t), out_start + (t - start) * rate) for t in range(start, end + 1)]
+
+    def test_keeping_up_is_the_cpu_itself(self):
+        result = cpu_metrics.cpu_per_video_second([(100.0, 200.0)], self.relay(80, 100, 1.0), 10)
+        self.assertEqual(len(result), 1)
+        self.assertAlmostEqual(result[0][1], 200.0)
+
+    def test_falling_behind_costs_more_per_video_second(self):
+        # Dec 4: about 200% of a core at 80% of real time.
+        result = cpu_metrics.cpu_per_video_second([(100.0, 200.0)], self.relay(80, 100, 0.8), 10)
+        self.assertAlmostEqual(result[0][1], 250.0)
+
+    def test_none_until_the_relay_covers_the_whole_interval(self):
+        relay = self.relay(95, 120, 1.0)
+        result = cpu_metrics.cpu_per_video_second([(100.0, 200.0), (110.0, 200.0)], relay, 10)
+        self.assertIsNone(result[0][1])
+        self.assertAlmostEqual(result[1][1], 200.0)
+
+    def test_none_without_a_cpu_reading_or_when_the_relay_has_stalled(self):
+        relay = self.relay(80, 100, 1.0) + [(float(t), 20.0) for t in range(101, 121)]
+        result = cpu_metrics.cpu_per_video_second([(100.0, None), (120.0, 200.0)], relay, 10)
+        self.assertEqual([value for _, value in result], [None, None])
+
+    def test_no_relay_samples(self):
+        self.assertEqual(cpu_metrics.cpu_per_video_second([(100.0, 200.0)], [], 10), [(100.0, None)])
+
+
 if __name__ == '__main__':
     unittest.main()

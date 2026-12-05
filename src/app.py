@@ -28,7 +28,7 @@ from scoresheets import GoalOverrides, GameNotStarted, GoalChangeKind, ManualGoa
 from goal_captions import Teams
 from upload_speed_test import AlreadyRunning, UnknownServer, UploadSpeedTest
 from autozoom import live as autozoom_live
-from cpu_metrics import CpuSampler, battery, system_load
+from cpu_metrics import CpuSampler, battery, cpu_per_video_second, system_load
 
 # config/ and data/ are in the repository, beside src/.
 repo_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -298,6 +298,12 @@ google_token_path = os.path.join(session_data_dir, 'youtube-oauth-token.json')
 runtime_youtube_destination_path = os.path.join(session_data_dir, 'youtube-active-destination.json')
 metrics_database_path = os.path.join(session_data_dir, 'stream-metrics.sqlite3')
 cpu_metrics_interval_seconds = 10
+# The main FFmpeg's CPU % per second of video (cpu_metrics.cpu_per_video_second),
+# coloured in the UI's relay chart: good below marginal, then marginal, then bad
+# from bad up. From the M2 Air at 1080p: ~200 kept up (Dec 5 test), ~250 fell
+# behind (Dec 4 game). Another machine or output resolution will differ.
+cpu_per_video_second_marginal = 220
+cpu_per_video_second_bad = 250
 google_client_secret_paths = [
     os.path.join(config_dir, 'google_oauth_client_secret.json'),
     os.path.join(config_dir, 'client_secret.json'),
@@ -3063,8 +3069,27 @@ def stream_metrics():
                    ORDER BY timestamp''',
                 (session_id, cutoff),
             ).fetchall()
+            cpu_rows = connection.execute(
+                '''SELECT timestamp, overlay_ffmpeg_cpu FROM cpu_metrics
+                   WHERE timestamp >= ? ORDER BY timestamp''',
+                (cutoff,),
+            ).fetchall()
     except sqlite3.Error as e:
         return jsonify({'session_id': session_id, 'samples': [], 'error': str(e)}), 503
+
+    # Only CPU samples within this relay session; the relay's own progress
+    # (out_time) restarts with each session.
+    first_relay_time = rows[0][0] if rows else None
+    last_relay_time = rows[-1][0] if rows else None
+    cpu_samples = [
+        {'timestamp': timestamp, 'cpu_per_video_second': value}
+        for timestamp, value in cpu_per_video_second(
+            [row for row in cpu_rows
+             if first_relay_time is not None and first_relay_time <= row[0] <= last_relay_time + cpu_metrics_interval_seconds],
+            [(row[0], row[1]) for row in rows],
+            cpu_metrics_interval_seconds,
+        )
+    ]
 
     samples = [
         {
@@ -3080,7 +3105,15 @@ def stream_metrics():
     if len(samples) > 301:
         step = (len(samples) - 1) / 300
         samples = [samples[round(index * step)] for index in range(301)]
-    return jsonify({'session_id': session_id, 'samples': samples})
+    return jsonify({
+        'session_id': session_id,
+        'samples': samples,
+        'cpu_samples': cpu_samples,
+        'cpu_per_video_second_thresholds': {
+            'marginal': cpu_per_video_second_marginal,
+            'bad': cpu_per_video_second_bad,
+        },
+    })
 
 @app.route('/api/youtube/status', methods=['GET'])
 def youtube_status():

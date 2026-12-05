@@ -5,6 +5,11 @@ let previewHls = null;
 let previewHlsRetryTimer = null;
 const previewHlsRetryMs = 3000;
 let relayMetricSamples = [];
+// The main FFmpeg's CPU % per second of video (from the CPU metrics, every 10 s),
+// and the server's thresholds for colouring it.
+let cpuCostSamples = [];
+let cpuCostThresholds = { marginal: 220, bad: 250 };
+const cpuCostColors = { good: '#2e7d32', marginal: '#d9a400', bad: '#c62828' };
 let relayHealthSamples = [];
 const youtubeCreatePendingKey = 'youtube-create-pending';
 const relayMetricsPollIntervalMs = 5000;
@@ -353,7 +358,8 @@ function drawRelayMetricsChart(samples) {
             top: 140,
             height: 56,
             maximum: Math.max(1.5, Math.ceil(Math.max(...samples.map((sample) => sample.speed || 0)) * 2) / 2)
-        }
+        },
+        cpuCostLane(212)
     ];
 
     context.font = '700 11px "Avenir Next", "Helvetica Neue", sans-serif';
@@ -396,28 +402,104 @@ function drawRelayMetricsChart(samples) {
             context.fillText(value.toFixed(lane.maximum < 2 ? 1 : 0), 0, y);
         });
 
-        context.strokeStyle = lane.color;
-        context.lineWidth = 2;
-        context.beginPath();
-        let started = false;
-        samples.forEach((sample) => {
+        const laneSamples = lane.samples || samples;
+        const pointFor = (sample) => {
             const value = sample[lane.key];
             if (typeof value !== 'number' || !Number.isFinite(value)) {
+                return null;
+            }
+            return {
+                value,
+                x: left + (Math.max(0, Math.min(1, (sample.timestamp - windowStart) / windowSeconds)) * chartWidth),
+                y: plotBottom - (Math.max(0, Math.min(lane.maximum, value)) / lane.maximum * plotHeight)
+            };
+        };
+
+        if (lane.thresholds) {
+            // Faint lines where the colour changes.
+            context.setLineDash([3, 3]);
+            [['marginal', lane.thresholds.marginal], ['bad', lane.thresholds.bad]].forEach(([level, value]) => {
+                if (value > lane.maximum) {
+                    return;
+                }
+                const y = plotBottom - (value / lane.maximum * plotHeight);
+                context.strokeStyle = cpuCostColors[level];
+                context.globalAlpha = 0.45;
+                context.beginPath();
+                context.moveTo(left, y);
+                context.lineTo(right, y);
+                context.stroke();
+            });
+            context.globalAlpha = 1;
+            context.setLineDash([]);
+        }
+
+        context.lineWidth = 2;
+        context.lineJoin = 'round';
+        if (lane.colorFor) {
+            // Each segment in the colour of the later of its two points.
+            let previous = null;
+            laneSamples.forEach((sample) => {
+                const point = pointFor(sample);
+                if (point && previous) {
+                    context.strokeStyle = lane.colorFor(point.value);
+                    context.beginPath();
+                    context.moveTo(previous.x, previous.y);
+                    context.lineTo(point.x, point.y);
+                    context.stroke();
+                } else if (point && !previous) {
+                    context.fillStyle = lane.colorFor(point.value);
+                    context.fillRect(point.x - 1, point.y - 1, 2, 2);
+                }
+                previous = point;
+            });
+            context.fillStyle = '#000';
+            return;
+        }
+        context.strokeStyle = lane.color;
+        context.beginPath();
+        let started = false;
+        laneSamples.forEach((sample) => {
+            const point = pointFor(sample);
+            if (!point) {
                 started = false;
                 return;
             }
-            const x = left + (Math.max(0, Math.min(1, (sample.timestamp - windowStart) / windowSeconds)) * chartWidth);
-            const y = plotBottom - (Math.max(0, Math.min(lane.maximum, value)) / lane.maximum * plotHeight);
             if (started) {
-                context.lineTo(x, y);
+                context.lineTo(point.x, point.y);
             } else {
-                context.moveTo(x, y);
+                context.moveTo(point.x, point.y);
                 started = true;
             }
         });
         context.stroke();
     });
 
+}
+
+function cpuCostLevel(value) {
+    if (value >= cpuCostThresholds.bad) {
+        return 'bad';
+    }
+    return value >= cpuCostThresholds.marginal ? 'marginal' : 'good';
+}
+
+function cpuCostLane(top) {
+    const values = cpuCostSamples
+        .map((sample) => sample.cpu_per_video_second)
+        .filter((value) => typeof value === 'number' && Number.isFinite(value));
+    const latest = values.length ? values[values.length - 1] : null;
+    return {
+        key: 'cpu_per_video_second',
+        title: 'Encode CPU per video second:',
+        latestValue: latest === null ? 'n/a' : `${Math.round(latest)}%`,
+        samples: cpuCostSamples,
+        colorFor: (value) => cpuCostColors[cpuCostLevel(value)],
+        thresholds: cpuCostThresholds,
+        top,
+        height: 56,
+        maximum: Math.max(300, Math.ceil(Math.max(0, ...values) / 50) * 50)
+    };
 }
 
 async function loadRelayMetrics() {
@@ -429,6 +511,10 @@ async function loadRelayMetrics() {
         }
         const data = await response.json();
         relayMetricSamples = Array.isArray(data.samples) ? data.samples : [];
+        cpuCostSamples = Array.isArray(data.cpu_samples) ? data.cpu_samples : [];
+        if (data.cpu_per_video_second_thresholds) {
+            cpuCostThresholds = data.cpu_per_video_second_thresholds;
+        }
         const panel = document.getElementById('relay-metrics');
         panel.classList.toggle('is-hidden', relayMetricSamples.length === 0);
         if (!relayMetricSamples.length) {
@@ -447,7 +533,7 @@ function updateRelayMetricsWindowLabels() {
     document.querySelector('#relay-metrics-window').setAttribute('aria-valuetext', `${minutes} minutes`);
     document.querySelector('#relay-metrics-chart').setAttribute(
         'aria-label',
-        `Relay output, overall stream health, and speed over the last ${minutes} minutes`
+        `Relay output, overall stream health, speed, and encode CPU per video second over the last ${minutes} minutes`
     );
 }
 

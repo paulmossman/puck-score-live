@@ -6,6 +6,7 @@ CPU percentages are of one core, as top and Activity Monitor show them: a
 process using two cores is 200%.
 """
 
+import bisect
 import os
 
 import psutil
@@ -92,3 +93,36 @@ def battery():
     plugged = None if info.power_plugged is None else bool(info.power_plugged)
     return info.percent, plugged
 
+
+def cpu_per_video_second(cpu_rows, relay_rows, interval):
+    """The main (overlay) FFmpeg's CPU % per second of video it produced, for
+    each CPU sample: its CPU % over the interval before the sample, divided by
+    the relay's progress (seconds of video per second) over the same interval.
+    The same video costing more CPU time means slower cores: heat, or other
+    load pushing FFmpeg onto the efficiency cores.
+
+    cpu_rows: (timestamp, overlay CPU %), relay_rows: (timestamp, relay
+    out_time in seconds), both sorted by time and from one relay session.
+    Returns [(timestamp, value or None)]. None where there's no CPU reading,
+    the relay doesn't cover the whole interval, or it has nearly stopped (then
+    the network, not the CPU, is likely the cause).
+    """
+    times = [row[0] for row in relay_rows]
+
+    def out_time_at(t):
+        index = bisect.bisect_right(times, t) - 1
+        if index < 0 or relay_rows[index][1] is None:
+            return None, None
+        return relay_rows[index]
+
+    result = []
+    for timestamp, cpu in cpu_rows:
+        value = None
+        start_time, start_out = out_time_at(timestamp - interval)
+        end_time, end_out = out_time_at(timestamp)
+        if cpu is not None and start_time is not None and end_time is not None and end_time > start_time:
+            rate = (end_out - start_out) / (end_time - start_time)
+            if rate >= 0.1:
+                value = cpu / rate
+        result.append((timestamp, value))
+    return result
