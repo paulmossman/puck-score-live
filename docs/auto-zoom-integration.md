@@ -17,6 +17,93 @@ natively, without Docker (MediaMTX and FFmpeg on the host, started by
 of the `auto-zoom` branch after rebasing onto the Docker removal; line
 numbers drift, so search for the function names.
 
+## Diagrams (as built)
+
+Orange boxes are neural networks; blue is a person. Everything else is
+ordinary code.
+
+### Training (offline, on the Mac)
+
+```mermaid
+flowchart TD
+    subgraph Inputs
+        RAW["Raw phone recordings<br/>(no overlay)"]
+        STREAM["Stream recordings<br/>(with overlay, e.g. from YouTube)"]
+        HAI_DATA["HockeyAI broadcast frames"]
+    end
+
+    STREAM --> TIMELINE["timeline.py<br/>Read clock + phase from the overlay<br/>(Tesseract OCR)"]
+    RAW --> ALIGN["align.py<br/>Map stream time to raw time<br/>(motion-energy cross-correlation)"]
+    STREAM --> ALIGN
+
+    TIMELINE --> FRAMES["frames.py<br/>Pick frames from game periods<br/>~40% stoppages / faceoffs, rest play"]
+    ALIGN --> FRAMES
+    RAW --> FRAMES
+
+    FRAMES --> PRELABEL["prelabel.py<br/>Draft boxes: player / goalie / referee"]
+    TEACHER["HockeyAI teacher<br/>YOLOv8m"]:::nn --> PRELABEL
+    PRELABEL --> SORT["Rules sort each box:<br/>kept / uncertain / dropped<br/>+ doubt score per frame"]
+
+    SORT -->|most doubtful frames| REVIEW["review.py export"]
+    REVIEW --> LS["Label Studio<br/>(a person corrects the boxes)"]:::human
+    LS --> IMPORT["review.py import<br/>corrected labels"]
+
+    SORT -->|draft labels| DATASET
+    IMPORT --> DATASET["dataset.py<br/>Build YOLO dataset<br/>uncertain boxes greyed out<br/>train = your games x2 + broadcast<br/>val = test game"]
+    HAI_DATA --> DATASET
+
+    DATASET --> TRAIN["train.py<br/>Fine-tune small YOLO<br/>(COCO-pretrained, Ultralytics, MPS GPU, imgsz 960)"]:::nn
+    TRAIN --> ONNX["Export ONNX 960x544"]
+    ONNX --> RELEASE["GitHub Release detector-vN<br/>pinned by SHA-256 in model.py"]
+
+    RELEASE -.-> CHECK["Offline checks:<br/>render.py / clips.py / demo.py<br/>(same Detector + AutoZoom + look-ahead)"]
+    CHECK -.->|feedback| LS
+
+    classDef nn fill:#f6c177,stroke:#b4637a,color:#000
+    classDef human fill:#9ccfd8,stroke:#286983,color:#000
+```
+
+### During a game (live, in the app)
+
+```mermaid
+flowchart TD
+    PHONE["Phone (PRISM)"] -->|RTMP| MTX["MediaMTX"]
+    MTX --> TAP["Tap FFmpeg<br/>-c copy to MPEG-TS"]
+    TAP --> DELAY["DelayLine<br/>holds the stream for delay_sec (default 3 s)"]
+
+    DELAY -->|now| DEC["Analysis FFmpeg<br/>960x540, 10 fps, BGR"]
+    DELAY -->|"delay_sec later, via TCP"| OVERLAY
+
+    RELEASE["Pinned ONNX model<br/>(downloaded once by model.py)"] --> DET
+    DEC --> DET["Detector<br/>ONNX Runtime: CoreML / CUDA / DirectML / CPU<br/>every 2nd frame, ~15 ms"]:::nn
+    DEC -->|every frame| AZ
+
+    APP["App state<br/>phase, clock running, checkbox"] --> AZ
+    DET -->|"player / goalie / referee boxes"| AZ["AutoZoom (zoom.py)<br/>track players, weight moving & grouped<br/>modes: play / whistle / faceoff / locked / drop<br/>detect phone panning"]
+
+    AZ --> LA["LookAhead (lookahead.py)<br/>plan smooth moves using the<br/>next (delay - 0.5 s) of footage"]
+    LA --> SENDER["CropSender<br/>interpolates, ~30 commands/s"]
+    SENDER -->|ZeroMQ| OVERLAY
+
+    subgraph OVERLAY ["Overlay FFmpeg"]
+        direction TB
+        ZMQ["zmq filter"] --> CROP["crop@zoom, scale, crop@fine<br/>(exact sub-pixel crop, back to camera resolution)"]
+        CROP --> TEXT["Overlay text<br/>(score, clock, penalties, captions)"]
+    end
+
+    INSTREAM["in_stream() scheduler<br/>delays overlay, volume, audio changes<br/>by the same delay_sec"] --> TEXT
+    APP --> INSTREAM
+
+    TEXT --> PROGRAM["Program feed"] --> RELAY["Relay FFmpeg"] --> YT["YouTube"]
+    TEXT --> PREVIEW["Preview (HLS / WebRTC)"]
+
+    SAFE["Safeguards<br/>detection > 150 ms for 10 s<br/>analysis lag > 1 s<br/>memory > 75%"] -.->|switch auto-zoom off| APP
+    DET -.-> SAFE
+    LA -.-> SAFE
+
+    classDef nn fill:#f6c177,stroke:#b4637a,color:#000
+```
+
 ## What it should do
 
 - **Delay:** the outgoing stream (YouTube and the preview) is delayed by a
