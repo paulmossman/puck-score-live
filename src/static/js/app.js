@@ -281,13 +281,13 @@ function youtubeStreamHealthText(activeDestination) {
     const youtubeUpdatedAt = Number.isFinite(updatedAtSeconds) && updatedAtSeconds > 0
         ? new Date(updatedAtSeconds * 1000)
         : null;
-    const hasYoutubeUpdatedAt = youtubeUpdatedAt && !Number.isNaN(youtubeUpdatedAt.getTime());
-    const displayedUpdatedAt = hasYoutubeUpdatedAt ? youtubeUpdatedAt : new Date();
-    const updateTimeLabel = hasYoutubeUpdatedAt ? 'Health updated' : 'Health checked';
-    const formattedUpdatedAt = new Intl.DateTimeFormat(undefined, {
-        timeStyle: 'medium'
-    }).format(displayedUpdatedAt);
-    details.push(`${updateTimeLabel}: ${formattedUpdatedAt}`);
+    // Only YouTube's own time for its health data; the time it was fetched says nothing.
+    if (youtubeUpdatedAt && !Number.isNaN(youtubeUpdatedAt.getTime())) {
+        const formattedUpdatedAt = new Intl.DateTimeFormat(undefined, {
+            timeStyle: 'medium'
+        }).format(youtubeUpdatedAt);
+        details.push(`Health updated: ${formattedUpdatedAt}`);
+    }
 
     const issues = Array.isArray(healthStatus.configurationIssues)
         ? healthStatus.configurationIssues
