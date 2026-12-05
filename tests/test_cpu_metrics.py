@@ -60,5 +60,32 @@ class SystemLoadTests(unittest.TestCase):
         self.assertGreaterEqual(cpu, 0)
 
 
+
+class BatteryTests(unittest.TestCase):
+    def reading(self, percent, plugged):
+        return mock.Mock(percent=percent, power_plugged=plugged, secsleft=0)
+
+    def test_charge_and_plugged_in(self):
+        with mock.patch.object(cpu_metrics.psutil, 'sensors_battery', return_value=self.reading(54, True)):
+            self.assertEqual(cpu_metrics.battery(), (54, True))
+        with mock.patch.object(cpu_metrics.psutil, 'sensors_battery', return_value=self.reading(83.5, False)):
+            self.assertEqual(cpu_metrics.battery(), (83.5, False))
+
+    def test_plugged_in_unknown(self):
+        with mock.patch.object(cpu_metrics.psutil, 'sensors_battery', return_value=self.reading(70, None)):
+            self.assertEqual(cpu_metrics.battery(), (70, None))
+
+    def test_no_battery(self):
+        with mock.patch.object(cpu_metrics.psutil, 'sensors_battery', return_value=None):
+            self.assertEqual(cpu_metrics.battery(), (None, None))
+
+    def test_not_supported_here(self):
+        with mock.patch.object(cpu_metrics.psutil, 'sensors_battery', side_effect=NotImplementedError):
+            self.assertEqual(cpu_metrics.battery(), (None, None))
+        with mock.patch.object(cpu_metrics.psutil, 'sensors_battery', side_effect=AttributeError, create=True):
+            self.assertEqual(cpu_metrics.battery(), (None, None))
+
+
+
 if __name__ == '__main__':
     unittest.main()

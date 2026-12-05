@@ -1,6 +1,6 @@
-"""CPU use of the app's own processes and the busiest others, sampled every
-few seconds while the app runs, so a stream that falls behind can be traced
-to what was busy at the time.
+"""CPU use of the app's own processes and the busiest others, and the
+battery, sampled every few seconds while the app runs, so a stream that falls
+behind can be traced to what was busy (or charging) at the time.
 
 CPU percentages are of one core, as top and Activity Monitor show them: a
 process using two cores is 200%.
@@ -75,3 +75,20 @@ def system_load():
     except (AttributeError, OSError):
         load = None    # Windows
     return load, psutil.cpu_percent(None)
+
+
+def battery():
+    """(charge %, plugged in) from psutil, on macOS, Windows and Linux; (None,
+    None) without a battery or where psutil can't read it. Charging heats a
+    laptop, so it's worth knowing whether it was plugged in. Plugged in
+    doesn't always mean charging: a low-power supply may not cover the load,
+    and then the charge still falls."""
+    try:
+        info = psutil.sensors_battery()
+    except Exception:
+        info = None
+    if info is None:
+        return None, None
+    plugged = None if info.power_plugged is None else bool(info.power_plugged)
+    return info.percent, plugged
+
