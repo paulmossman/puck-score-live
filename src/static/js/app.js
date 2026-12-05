@@ -326,9 +326,7 @@ function drawRelayMetricsChart(samples) {
     context.setTransform(pixelRatio, 0, 0, pixelRatio, 0, 0);
     context.clearRect(0, 0, width, height);
 
-    const left = 42;
-    const right = width - 8;
-    const chartWidth = Math.max(1, right - left);
+    const left = 8;
     const windowEnd = Date.now() / 1000;
     const windowSeconds = relayMetricsWindowMinutes * 60;
     const windowStart = windowEnd - windowSeconds;
@@ -361,6 +359,17 @@ function drawRelayMetricsChart(samples) {
         },
         cpuCostLane(212)
     ];
+
+    // The axis numbers go just right of the plot, in a margin as wide as the widest.
+    const axisLabelGap = 4;
+    const axisLabel = (lane, value) => value.toFixed(lane.maximum < 2 ? 1 : 0);
+    context.font = '700 11px "Avenir Next", "Helvetica Neue", sans-serif';
+    const axisLabelWidth = Math.max(...lanes.flatMap((lane) => (
+        [0, lane.maximum / 2, lane.maximum].map((value) => context.measureText(axisLabel(lane, value)).width)
+    )));
+    const right = width - Math.ceil(axisLabelWidth) - axisLabelGap - 1;
+    const chartWidth = Math.max(1, right - left);
+    document.getElementById('relay-metrics-sample-time').style.right = `${width - right}px`;
 
     context.font = '700 11px "Avenir Next", "Helvetica Neue", sans-serif';
     context.lineWidth = 1;
@@ -399,7 +408,7 @@ function drawRelayMetricsChart(samples) {
             context.moveTo(left, y);
             context.lineTo(right, y);
             context.stroke();
-            context.fillText(value.toFixed(lane.maximum < 2 ? 1 : 0), 0, y);
+            context.fillText(axisLabel(lane, value), right + axisLabelGap, y);
         });
 
         const laneSamples = lane.samples || samples;
