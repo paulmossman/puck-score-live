@@ -155,6 +155,8 @@ Both are maximum values: the YouTube panel shows the current limits under its Qu
 
 When you change it, change `youtube_max_bitrate` to match, because that isn't adjusted for you. Too low a bitrate for the resolution looks blocky, especially with fast motion.
 
+A higher resolution takes more CPU. The YouTube stream is encoded on the CPU, and its work grows with the number of pixels: 1080p has 2.25 times as many as 720p. On a laptop that's short of CPU (a fanless one getting hot, especially while charging, or with auto-zoom on), the stream can fall behind and YouTube reports it isn't receiving enough video. Lowering the resolution to 720p is a quick fix mid-game. It only reduces the YouTube encode: the local WebRTC preview is encoded at the incoming resolution whatever this is set to.
+
 The app's output limits dialog shows the [bitrate table](docs/bitrate-table.md): it reads that file at startup. Keep each row in the same form, with the values in backticks, or the dialog skips it.
 
 YouTube's recommendations: https://support.google.com/youtube/answer/2853702 (see H.264.)
