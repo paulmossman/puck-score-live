@@ -318,7 +318,11 @@ function drawRelayMetricsChart(samples) {
     if (!width || !latestTimestamp) {
         return;
     }
-    const latestRelaySample = samples.length ? samples[samples.length - 1] : {};
+    // The latest output figure only while the relay is sending now, not one
+    // left from before a restart.
+    const relayIsCurrent = (sample) => Date.now() / 1000 - sample.timestamp < relayCurrentSeconds;
+    const latestRelaySample = samples.length && relayIsCurrent(samples[samples.length - 1])
+        ? samples[samples.length - 1] : {};
 
     const sampleTimeText = new Intl.DateTimeFormat(undefined, {
         timeStyle: 'medium'
@@ -470,11 +474,23 @@ function drawRelayMetricsChart(samples) {
 
         context.lineWidth = 2;
         context.lineJoin = 'round';
+        // Relay samples from different sessions (e.g. before and after an app
+        // restart) aren't joined.
+        let previousSession = null;
+        const newSession = (sample) => {
+            const changed = sample.session_id !== undefined && previousSession !== null
+                && sample.session_id !== previousSession;
+            previousSession = sample.session_id === undefined ? null : sample.session_id;
+            return changed;
+        };
         if (lane.colorFor) {
             // Each segment in the colour of the later of its two points.
             let previous = null;
             laneSamples.forEach((sample) => {
                 const point = pointFor(sample);
+                if (newSession(sample)) {
+                    previous = null;
+                }
                 if (point && previous) {
                     context.strokeStyle = lane.colorFor(point.value);
                     context.beginPath();
@@ -495,6 +511,9 @@ function drawRelayMetricsChart(samples) {
         let started = false;
         laneSamples.forEach((sample) => {
             const point = pointFor(sample);
+            if (newSession(sample)) {
+                started = false;
+            }
             if (!point) {
                 started = false;
                 return;
@@ -530,11 +549,16 @@ function relayRateLevel(value) {
     return value < relayRateThresholds.marginal ? 'marginal' : 'good';
 }
 
+// A relay sample older than this is from a relay that has stopped.
+const relayCurrentSeconds = 15;
+
 function relayRateLane(samples, top) {
     const values = samples
         .map((sample) => sample.relay_rate)
         .filter((value) => typeof value === 'number' && Number.isFinite(value));
-    const latest = values.length ? values[values.length - 1] : null;
+    const last = samples.length ? samples[samples.length - 1] : null;
+    const latest = last && typeof last.relay_rate === 'number'
+        && Date.now() / 1000 - last.timestamp < relayCurrentSeconds ? last.relay_rate : null;
     return {
         key: 'relay_rate',
         title: 'Relay rate:',
@@ -602,6 +626,7 @@ async function loadRelayMetrics() {
         const data = await response.json();
         relayMetricSamples = Array.isArray(data.samples) ? data.samples : [];
         cpuCostSamples = Array.isArray(data.cpu_samples) ? data.cpu_samples : [];
+        relayHealthSamples = Array.isArray(data.health_samples) ? data.health_samples : [];
         if (data.cpu_per_video_second_thresholds) {
             cpuCostThresholds = data.cpu_per_video_second_thresholds;
         }
@@ -713,29 +738,16 @@ function renderYouTubeActions(data, canStop = false) {
     renderYouTubeBroadcastLink(data);
 }
 
-function recordYouTubeHealthSample(activeDestination) {
-    const healthStatus = activeDestination?.stream_status?.healthStatus?.status;
-    const status = healthStatus || 'noData';
-    const timestamp = Date.now() / 1000;
-    relayHealthSamples.push({ timestamp, status });
-    relayHealthSamples = relayHealthSamples.filter((sample) => timestamp - sample.timestamp <= 86400);
-    drawRelayMetricsChart(relayMetricSamples);
-}
-
 async function loadYouTubeStatus(recordHealthSample = false) {
-    const response = await fetch('/api/youtube/status');
+    // The regular poll asks the app to record the stream's health in its
+    // metrics database, so the chart keeps it across restarts.
+    const response = await fetch(recordHealthSample ? '/api/youtube/status?record_health=1' : '/api/youtube/status');
     if (!response.ok) {
         setYoutubeStatus('YouTube unavailable', 'Could not load YouTube connection status.');
-        if (recordHealthSample) {
-            recordYouTubeHealthSample(null);
-        }
         return;
     }
 
     const data = await response.json();
-    if (recordHealthSample) {
-        recordYouTubeHealthSample(data.active_destination);
-    }
     youtubeChannels = Array.isArray(data.channel_choices) ? data.channel_choices : [];
     const oauthConfigured = Boolean(data.oauth_configured);
 

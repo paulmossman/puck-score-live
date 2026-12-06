@@ -667,6 +667,18 @@ def initialize_metrics_database():
                 )
             ''')
             connection.execute('CREATE INDEX IF NOT EXISTS encoder_metrics_time ON encoder_metrics(timestamp)')
+            # YouTube's stream health, from the UI's regular status poll
+            # (about every 30 s) while a broadcast is set up, so the chart
+            # still has it after a restart.
+            connection.execute('''
+                CREATE TABLE IF NOT EXISTS youtube_health (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    timestamp REAL NOT NULL,
+                    broadcast_id TEXT,
+                    status TEXT NOT NULL
+                )
+            ''')
+            connection.execute('CREATE INDEX IF NOT EXISTS youtube_health_time ON youtube_health(timestamp)')
             # CPU use, every cpu_metrics_interval_seconds (cpu_metrics.py).
             connection.execute('''
                 CREATE TABLE IF NOT EXISTS cpu_metrics (
@@ -3148,21 +3160,21 @@ def stream_metrics():
         # From one interval earlier, so the first CPU sample has a rate.
         progress_cutoff = cutoff - cpu_metrics_interval_seconds - 5
         with sqlite3.connect(metrics_database_path, timeout=5) as connection:
-            if not session_id:
-                latest_session = connection.execute(
-                    '''SELECT session_id FROM relay_metrics
-                       WHERE timestamp >= ? ORDER BY timestamp DESC LIMIT 1''',
-                    (cutoff,),
-                ).fetchone()
-                session_id = latest_session[0] if latest_session else None
+            # Every relay session in the window, so earlier ones (before an
+            # app restart) still show; the chart breaks the line between them.
             rows = connection.execute(
                 '''SELECT timestamp, out_time_seconds, total_size_bytes, speed,
-                          ffmpeg_bitrate_kbps, send_mbps
+                          ffmpeg_bitrate_kbps, send_mbps, session_id
                    FROM relay_metrics
-                   WHERE session_id = ? AND timestamp >= ?
+                   WHERE timestamp >= ?
                    ORDER BY timestamp''',
-                (session_id, cutoff),
-            ).fetchall() if session_id else []
+                (cutoff,),
+            ).fetchall()
+            health_rows = connection.execute(
+                '''SELECT timestamp, status FROM youtube_health
+                   WHERE timestamp >= ? ORDER BY timestamp''',
+                (cutoff,),
+            ).fetchall()
             relay_progress = connection.execute(
                 '''SELECT session_id, timestamp, out_time_seconds FROM relay_metrics
                    WHERE timestamp >= ? ORDER BY timestamp''',
@@ -3202,7 +3214,14 @@ def stream_metrics():
             cpu_rows,
         )
     ]
-    rates = relay_rates([(row[0], row[1]) for row in rows], relay_rate_window_seconds)
+    # Each relay session's out_time starts again from 0.
+    rate_by_row = {}
+    for relay_session in {row[6] for row in rows}:
+        session_rows = [row for row in rows if row[6] == relay_session]
+        for row, rate in zip(session_rows, relay_rates([(row[0], row[1]) for row in session_rows],
+                                                       relay_rate_window_seconds)):
+            rate_by_row[id(row)] = rate
+    rates = [rate_by_row[id(row)] for row in rows]
 
     samples = [
         {
@@ -3213,6 +3232,7 @@ def stream_metrics():
             'relay_rate': rate,
             'ffmpeg_bitrate_kbps': row[4],
             'send_mbps': row[5],
+            'session_id': row[6],
         }
         for row, rate in zip(rows, rates)
     ]
@@ -3223,11 +3243,36 @@ def stream_metrics():
         'session_id': session_id,
         'samples': samples,
         'cpu_samples': cpu_samples,
+        'health_samples': [{'timestamp': timestamp, 'status': status} for timestamp, status in health_rows],
         'cpu_per_video_second_thresholds': {
             'marginal': cpu_per_video_second_marginal,
             'bad': cpu_per_video_second_bad,
         },
     })
+
+# Several open UIs each poll every 30 s; store at most one health sample
+# in this many seconds.
+youtube_health_min_interval_seconds = 20
+youtube_health_recorded_at = 0.0
+youtube_health_lock = threading.Lock()
+
+def store_youtube_health(destination):
+    global youtube_health_recorded_at
+    with youtube_health_lock:
+        now = time.time()
+        if now - youtube_health_recorded_at < youtube_health_min_interval_seconds:
+            return
+        youtube_health_recorded_at = now
+    status = ((destination.get('stream_status') or {}).get('healthStatus') or {}).get('status') or 'noData'
+    try:
+        initialize_metrics_database()
+        with sqlite3.connect(metrics_database_path, timeout=5) as connection:
+            connection.execute(
+                'INSERT INTO youtube_health (timestamp, broadcast_id, status) VALUES (?, ?, ?)',
+                (now, destination.get('broadcast_id'), status),
+            )
+    except sqlite3.Error as e:
+        print(f"Could not store YouTube health: {e}", flush=True)
 
 @app.route('/api/youtube/status', methods=['GET'])
 def youtube_status():
@@ -3241,6 +3286,9 @@ def youtube_status():
     except Exception as e:
         snapshot['authorized'] = False
         snapshot['authorization_error'] = str(e)
+    # The UI's regular poll asks for its health to be recorded for the chart.
+    if request.args.get('record_health') == '1' and snapshot.get('active_destination'):
+        store_youtube_health(snapshot['active_destination'])
     return jsonify(snapshot)
 
 @app.route('/api/youtube/oauth/start', methods=['GET'])
