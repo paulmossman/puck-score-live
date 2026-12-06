@@ -191,8 +191,10 @@ Each milestone works and can be checked on its own. With
    `training/render.py`) step visibly when the box drifts slowly, so crop
    exactly, as `write_commands()` in `training/demo.py` does: a whole-pixel
    `crop` just around the box, `scale` up so the box is the output size, then
-   a second `crop` at the box's exact position (`exact=1`, after
-   `format=yuv444p`, so odd offsets are kept).
+   a second `crop` at the box's exact position (`exact=1`, so odd offsets
+   are kept). It scales with `bicubic` in the camera's yuv420p: `lanczos` in
+   yuv444p cost about three times the CPU, too much for a fanless laptop over
+   a whole period, and the colour being up to a pixel off can't be seen.
 3. Add a temporary debug route (for example `POST /api/autozoom/crop`) to set
    a box by hand.
 

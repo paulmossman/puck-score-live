@@ -28,6 +28,7 @@ from scoresheets import GoalOverrides, GameNotStarted, GoalChangeKind, ManualGoa
 from goal_captions import Teams
 from upload_speed_test import AlreadyRunning, UnknownServer, UploadSpeedTest
 from autozoom import live as autozoom_live
+from cpu_metrics import CpuSampler, battery, cpu_per_video_second_by_source, relay_rates, system_load, thermal_pressure
 
 # config/ and data/ are in the repository, beside src/.
 repo_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -296,6 +297,20 @@ session_data_dir = os.getenv('APP_SESSION_DATA_DIR') or os.path.join(
 google_token_path = os.path.join(session_data_dir, 'youtube-oauth-token.json')
 runtime_youtube_destination_path = os.path.join(session_data_dir, 'youtube-active-destination.json')
 metrics_database_path = os.path.join(session_data_dir, 'stream-metrics.sqlite3')
+cpu_metrics_interval_seconds = 10
+# Thermal pressure is read less often than the CPU: it changes slowly. The
+# CPU rows in between have none.
+thermal_pressure_interval_seconds = 30
+thermal_pressure_read_at = 0.0
+# The main FFmpeg's CPU % per second of video (cpu_metrics.cpu_per_video_second),
+# coloured in the UI's relay chart: good below marginal, then marginal, then bad
+# from bad up. From the M2 Air at 1080p: ~200 kept up (Dec 5 test), ~250 fell
+# behind (Dec 4 game). Another machine or output resolution will differ.
+cpu_per_video_second_marginal = 220
+cpu_per_video_second_bad = 250
+# The relay rate in the UI's chart is over this many seconds: long enough to
+# smooth out the relay's bursts, short enough to show falling behind at once.
+relay_rate_window_seconds = 30
 google_client_secret_paths = [
     os.path.join(config_dir, 'google_oauth_client_secret.json'),
     os.path.join(config_dir, 'client_secret.json'),
@@ -640,15 +655,64 @@ def initialize_metrics_database():
             connection.execute(
                 'CREATE INDEX IF NOT EXISTS relay_metrics_session_time ON relay_metrics(session_id, timestamp)'
             )
+            # The overlay FFmpeg's own progress, about once a second, so its
+            # rate (and the CPU per second of video) is known before going
+            # live on YouTube. Each FFmpeg start is a new session.
+            connection.execute('''
+                CREATE TABLE IF NOT EXISTS encoder_metrics (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    timestamp REAL NOT NULL,
+                    session_id TEXT NOT NULL,
+                    out_time_seconds REAL
+                )
+            ''')
+            connection.execute('CREATE INDEX IF NOT EXISTS encoder_metrics_time ON encoder_metrics(timestamp)')
+            # YouTube's stream health, from the UI's regular status poll
+            # (about every 30 s) while a broadcast is set up, so the chart
+            # still has it after a restart.
+            connection.execute('''
+                CREATE TABLE IF NOT EXISTS youtube_health (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    timestamp REAL NOT NULL,
+                    broadcast_id TEXT,
+                    status TEXT NOT NULL
+                )
+            ''')
+            connection.execute('CREATE INDEX IF NOT EXISTS youtube_health_time ON youtube_health(timestamp)')
+            # CPU use, every cpu_metrics_interval_seconds (cpu_metrics.py).
+            connection.execute('''
+                CREATE TABLE IF NOT EXISTS cpu_metrics (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    timestamp REAL NOT NULL,
+                    load_1m REAL,
+                    system_cpu_percent REAL,
+                    app_cpu REAL,
+                    overlay_ffmpeg_cpu REAL,
+                    relay_ffmpeg_cpu REAL,
+                    autozoom_tap_cpu REAL,
+                    autozoom_decoder_cpu REAL,
+                    other_processes TEXT,
+                    auto_zoom_active INTEGER,
+                    auto_zoom_mode TEXT,
+                    auto_zoom_detect_ms REAL,
+                    phase TEXT,
+                    battery_percent REAL,
+                    power_plugged INTEGER,
+                    thermal_pressure INTEGER
+                )
+            ''')
+            # Columns added later; a run's existing database gets them too.
+            cpu_columns = {row[1] for row in connection.execute('PRAGMA table_info(cpu_metrics)')}
+            for column, column_type in (('battery_percent', 'REAL'), ('power_plugged', 'INTEGER'),
+                                        ('thermal_pressure', 'INTEGER')):
+                if column not in cpu_columns:
+                    connection.execute(f'ALTER TABLE cpu_metrics ADD COLUMN {column} {column_type}')
+            connection.execute('CREATE INDEX IF NOT EXISTS cpu_metrics_time ON cpu_metrics(timestamp)')
         metrics_database_initialized = True
 
 def store_relay_metric(session_id, progress, previous_sample):
     now = time.time()
-    out_time_seconds = parse_ffmpeg_time(progress.get('out_time'))
-    if out_time_seconds is None:
-        out_time_seconds = parse_ffmpeg_progress_value(progress, 'out_time_us')
-        if out_time_seconds is not None:
-            out_time_seconds /= 1_000_000
+    out_time_seconds = progress_out_time(progress)
 
     total_size = parse_ffmpeg_progress_value(progress, 'total_size')
     total_size_bytes = int(total_size) if total_size is not None else None
@@ -682,6 +746,52 @@ def store_relay_metric(session_id, progress, previous_sample):
         'total_size_bytes': total_size_bytes,
     }
 
+def process_pid(process):
+    return process.pid if process is not None and process.poll() is None else None
+
+def store_cpu_metric(sampler):
+    global thermal_pressure_read_at
+    pipeline = auto_zoom_pipeline
+    cpu = sampler.sample({
+        'app': os.getpid(),
+        'overlay_ffmpeg': process_pid(ffmpeg_process),
+        'relay_ffmpeg': process_pid(relay_ffmpeg_process),
+        'autozoom_tap': process_pid(pipeline['tap']) if pipeline else None,
+        'autozoom_decoder': process_pid(pipeline['decoder']) if pipeline else None,
+    })
+    load, system_cpu = system_load()
+    battery_percent, power_plugged = battery()
+    thermal = None
+    if time.monotonic() - thermal_pressure_read_at >= thermal_pressure_interval_seconds - 1:
+        thermal_pressure_read_at = time.monotonic()
+        thermal = thermal_pressure()
+    with state_lock:
+        auto_zoom_active = bool(state['auto_zoom_active'])
+        phase = state['phase']
+    initialize_metrics_database()
+    with sqlite3.connect(metrics_database_path, timeout=5) as connection:
+        connection.execute(
+            '''INSERT INTO cpu_metrics
+               (timestamp, load_1m, system_cpu_percent, app_cpu, overlay_ffmpeg_cpu, relay_ffmpeg_cpu,
+                autozoom_tap_cpu, autozoom_decoder_cpu, other_processes, auto_zoom_active, auto_zoom_mode,
+                auto_zoom_detect_ms, phase, battery_percent, power_plugged, thermal_pressure)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)''',
+            (time.time(), load, system_cpu, cpu['app'], cpu['overlay_ffmpeg'], cpu['relay_ffmpeg'],
+             cpu['autozoom_tap'], cpu['autozoom_decoder'], cpu['others'], int(auto_zoom_active),
+             auto_zoom_status['mode'], auto_zoom_status['detect_ms'], phase, battery_percent,
+             None if power_plugged is None else int(power_plugged), thermal),
+        )
+
+def monitor_cpu():
+    # For finding out afterwards why a stream fell behind. Never stops the app.
+    sampler = CpuSampler()
+    while True:
+        try:
+            store_cpu_metric(sampler)
+        except Exception as e:
+            print(f"Could not record CPU use: {e}", flush=True)
+        time.sleep(cpu_metrics_interval_seconds)
+
 def watch_relay_progress(process, session_id):
     progress = {}
     previous_sample = None
@@ -696,6 +806,43 @@ def watch_relay_progress(process, session_id):
             except sqlite3.Error as e:
                 print(f"Could not store relay metrics: {e}", flush=True)
             progress = {}
+
+def progress_out_time(progress):
+    out_time = parse_ffmpeg_time(progress.get('out_time'))
+    if out_time is None:
+        out_time = parse_ffmpeg_progress_value(progress, 'out_time_us')
+        if out_time is not None:
+            out_time /= 1_000_000
+    return out_time
+
+def watch_encoder_progress(process, session_id):
+    # The overlay FFmpeg reports progress every stats period (0.05 s, for its
+    # stdin commands); store about one a second. Must keep reading until it
+    # exits, or FFmpeg blocks on a full pipe.
+    progress = {}
+    last_stored = 0.0
+    for line in process.stdout:
+        key, separator, value = line.strip().partition('=')
+        if not separator:
+            continue
+        progress[key] = value
+        if key != 'progress':
+            continue
+        now = time.time()
+        out_time = progress_out_time(progress)
+        progress = {}
+        if out_time is None or now - last_stored < 1.0:
+            continue
+        last_stored = now
+        try:
+            initialize_metrics_database()
+            with sqlite3.connect(metrics_database_path, timeout=5) as connection:
+                connection.execute(
+                    'INSERT INTO encoder_metrics (timestamp, session_id, out_time_seconds) VALUES (?, ?, ?)',
+                    (now, session_id, out_time),
+                )
+        except sqlite3.Error as e:
+            print(f"Could not store encoder metrics: {e}", flush=True)
 
 def current_overlay_text():
     left_team = state['left_team'] or 'Left'
@@ -914,6 +1061,38 @@ def program_video_rate_options():
         return []
     max_bitrate = f'{youtube_max_bitrate_kbps}k'
     return ['-maxrate', max_bitrate, '-bufsize', max_bitrate]
+
+# The WebRTC preview's H.264 encoder: the Mac's media engine (VideoToolbox)
+# where FFmpeg has it and it works, otherwise x264 on the CPU. The preview is
+# only seen locally, so it's the safe place to save CPU: on an M2 Air a 1080p
+# x264 encode takes roughly half a core, and much more once heat throttles the
+# CPU. Checked once, at the first stream.
+preview_hardware_encoder = None    # None: not checked yet
+
+def preview_uses_hardware_encoder():
+    global preview_hardware_encoder
+    if preview_hardware_encoder is None:
+        try:
+            # A tenth of a second of a tiny picture: fails quickly where the
+            # encoder isn't built in or the hardware isn't there.
+            result = subprocess.run(
+                ['ffmpeg', '-hide_banner', '-v', 'error', '-f', 'lavfi', '-i', 'color=s=256x144:r=30:d=0.1',
+                 '-pix_fmt', 'yuv420p', '-c:v', 'h264_videotoolbox', '-f', 'null', '-'],
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10,
+            )
+            preview_hardware_encoder = result.returncode == 0
+        except (OSError, subprocess.SubprocessError):
+            preview_hardware_encoder = False
+        print(f"Preview encoder: {'h264_videotoolbox (hardware)' if preview_hardware_encoder else 'libx264'}", flush=True)
+    return preview_hardware_encoder
+
+def preview_video_encoder_options():
+    if preview_uses_hardware_encoder():
+        # VideoToolbox has no quality-based mode like x264's default, so it
+        # needs a bitrate; the preview goes over the LAN, so be generous.
+        return ['-c:v', 'h264_videotoolbox', '-pix_fmt', 'yuv420p', '-realtime', '1', '-prio_speed', '1',
+                '-b:v', '6M']
+    return ['-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-preset', 'veryfast', '-tune', 'zerolatency']
 
 def set_youtube_output_limits(max_height, max_bitrate_kbps):
     # Restarts the overlay FFmpeg (and with it the relay) when the stream is
@@ -2237,6 +2416,7 @@ def run_ffmpeg(probe=True):
             # play_celebrate_audio to land together.
             '-nostats',
             '-stats_period', '0.05',
+            '-progress', 'pipe:1',
             *video_input,
             '-filter_complex', filter_complex,
             '-map', '[v_program]',
@@ -2256,10 +2436,7 @@ def run_ffmpeg(probe=True):
             program_output_url,
             '-map', '[v_webrtc]',
             '-map', '[a_webrtc]',
-            '-c:v', 'libx264',
-            '-pix_fmt', 'yuv420p',
-            '-preset', 'veryfast',
-            '-tune', 'zerolatency',
+            *preview_video_encoder_options(),
             '-g', '30',
             '-keyint_min', '30',
             '-sc_threshold', '0',
@@ -2275,10 +2452,13 @@ def run_ffmpeg(probe=True):
         ffmpeg_process = subprocess.Popen(
             cmd,
             stdin=subprocess.PIPE,
-            stdout=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
         )
+        threading.Thread(
+            target=watch_encoder_progress, args=(ffmpeg_process, uuid.uuid4().hex), daemon=True,
+        ).start()
         
         started_at = time.monotonic()
         if auto_zoom:
@@ -2972,29 +3152,76 @@ def stream_metrics():
     with relay_metrics_lock:
         session_id = relay_metrics_session_id
 
+    # Shown whenever the app runs: the CPU, thermal and encoder measurements
+    # don't need YouTube. The relay's lanes are empty until it's live.
     try:
         initialize_metrics_database()
         cutoff = time.time() - (duration_minutes * 60)
+        # From one interval earlier, so the first CPU sample has a rate.
+        progress_cutoff = cutoff - cpu_metrics_interval_seconds - 5
         with sqlite3.connect(metrics_database_path, timeout=5) as connection:
-            if not session_id:
-                latest_session = connection.execute(
-                    '''SELECT session_id FROM relay_metrics
-                       WHERE timestamp >= ? ORDER BY timestamp DESC LIMIT 1''',
-                    (cutoff,),
-                ).fetchone()
-                session_id = latest_session[0] if latest_session else None
-            if not session_id:
-                return jsonify({'session_id': None, 'samples': []})
+            # Every relay session in the window, so earlier ones (before an
+            # app restart) still show; the chart breaks the line between them.
             rows = connection.execute(
                 '''SELECT timestamp, out_time_seconds, total_size_bytes, speed,
-                          ffmpeg_bitrate_kbps, send_mbps
+                          ffmpeg_bitrate_kbps, send_mbps, session_id
                    FROM relay_metrics
-                   WHERE session_id = ? AND timestamp >= ?
+                   WHERE timestamp >= ?
                    ORDER BY timestamp''',
-                (session_id, cutoff),
+                (cutoff,),
+            ).fetchall()
+            health_rows = connection.execute(
+                '''SELECT timestamp, status FROM youtube_health
+                   WHERE timestamp >= ? ORDER BY timestamp''',
+                (cutoff,),
+            ).fetchall()
+            relay_progress = connection.execute(
+                '''SELECT session_id, timestamp, out_time_seconds FROM relay_metrics
+                   WHERE timestamp >= ? ORDER BY timestamp''',
+                (progress_cutoff,),
+            ).fetchall()
+            encoder_progress = connection.execute(
+                '''SELECT session_id, timestamp, out_time_seconds FROM encoder_metrics
+                   WHERE timestamp >= ? ORDER BY timestamp''',
+                (progress_cutoff,),
+            ).fetchall()
+            cpu_rows = connection.execute(
+                '''SELECT timestamp, overlay_ffmpeg_cpu, thermal_pressure FROM cpu_metrics
+                   WHERE timestamp >= ? ORDER BY timestamp''',
+                (cutoff,),
             ).fetchall()
     except sqlite3.Error as e:
         return jsonify({'session_id': session_id, 'samples': [], 'error': str(e)}), 503
+
+    def sessions(progress_rows):
+        # Each FFmpeg's out_time starts again from 0.
+        by_session = {}
+        for row_session, timestamp, out_time in progress_rows:
+            by_session.setdefault(row_session, []).append((timestamp, out_time))
+        return list(by_session.values())
+
+    # CPU per video second from the relay while it's live (what YouTube
+    # receives), otherwise from the overlay FFmpeg's own progress.
+    cpu_samples = [
+        {'timestamp': timestamp, 'cpu_per_video_second': value, 'cpu_per_video_second_source': source,
+         'thermal_pressure': row[2]}
+        for (timestamp, value, source), row in zip(
+            cpu_per_video_second_by_source(
+                [(row[0], row[1]) for row in cpu_rows],
+                [('relay', sessions(relay_progress)), ('encoder', sessions(encoder_progress))],
+                cpu_metrics_interval_seconds,
+            ),
+            cpu_rows,
+        )
+    ]
+    # Each relay session's out_time starts again from 0.
+    rate_by_row = {}
+    for relay_session in {row[6] for row in rows}:
+        session_rows = [row for row in rows if row[6] == relay_session]
+        for row, rate in zip(session_rows, relay_rates([(row[0], row[1]) for row in session_rows],
+                                                       relay_rate_window_seconds)):
+            rate_by_row[id(row)] = rate
+    rates = [rate_by_row[id(row)] for row in rows]
 
     samples = [
         {
@@ -3002,15 +3229,50 @@ def stream_metrics():
             'out_time_seconds': row[1],
             'total_size_bytes': row[2],
             'speed': row[3],
+            'relay_rate': rate,
             'ffmpeg_bitrate_kbps': row[4],
             'send_mbps': row[5],
+            'session_id': row[6],
         }
-        for row in rows
+        for row, rate in zip(rows, rates)
     ]
     if len(samples) > 301:
         step = (len(samples) - 1) / 300
         samples = [samples[round(index * step)] for index in range(301)]
-    return jsonify({'session_id': session_id, 'samples': samples})
+    return jsonify({
+        'session_id': session_id,
+        'samples': samples,
+        'cpu_samples': cpu_samples,
+        'health_samples': [{'timestamp': timestamp, 'status': status} for timestamp, status in health_rows],
+        'cpu_per_video_second_thresholds': {
+            'marginal': cpu_per_video_second_marginal,
+            'bad': cpu_per_video_second_bad,
+        },
+    })
+
+# Several open UIs each poll every 30 s; store at most one health sample
+# in this many seconds.
+youtube_health_min_interval_seconds = 20
+youtube_health_recorded_at = 0.0
+youtube_health_lock = threading.Lock()
+
+def store_youtube_health(destination):
+    global youtube_health_recorded_at
+    with youtube_health_lock:
+        now = time.time()
+        if now - youtube_health_recorded_at < youtube_health_min_interval_seconds:
+            return
+        youtube_health_recorded_at = now
+    status = ((destination.get('stream_status') or {}).get('healthStatus') or {}).get('status') or 'noData'
+    try:
+        initialize_metrics_database()
+        with sqlite3.connect(metrics_database_path, timeout=5) as connection:
+            connection.execute(
+                'INSERT INTO youtube_health (timestamp, broadcast_id, status) VALUES (?, ?, ?)',
+                (now, destination.get('broadcast_id'), status),
+            )
+    except sqlite3.Error as e:
+        print(f"Could not store YouTube health: {e}", flush=True)
 
 @app.route('/api/youtube/status', methods=['GET'])
 def youtube_status():
@@ -3024,6 +3286,9 @@ def youtube_status():
     except Exception as e:
         snapshot['authorized'] = False
         snapshot['authorization_error'] = str(e)
+    # The UI's regular poll asks for its health to be recorded for the chart.
+    if request.args.get('record_health') == '1' and snapshot.get('active_destination'):
+        store_youtube_health(snapshot['active_destination'])
     return jsonify(snapshot)
 
 @app.route('/api/youtube/oauth/start', methods=['GET'])
@@ -3212,6 +3477,7 @@ if __name__ == '__main__':
     check_auto_zoom_support()
     start_loading_auto_zoom_model()
     threading.Thread(target=monitor_stream, daemon=True).start()
+    threading.Thread(target=monitor_cpu, daemon=True).start()
     threading.Thread(target=tick_game_clock, daemon=True).start()
     threading.Thread(target=monitor_input_audio, daemon=True).start()
     if scoresheet_source():

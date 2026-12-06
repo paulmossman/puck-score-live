@@ -34,6 +34,23 @@ Docker was removed because the laptop is always at the rink, so running the app 
 
 `MTX_WEBRTCLOCALTCPADDRESS` isn't set: `mediamtx.yml` sets `webrtcLocalTCPAddress: :8189`. `mediamtx.yml` also turns off MediaMTX's MoQ server, which would otherwise write a certificate (`auto.crt`, `auto.key`) into the repository.
 
+## Stream metrics
+
+The run's data directory has `stream-metrics.sqlite3`, for finding out after a game why the stream struggled:
+
+- **`relay_metrics`**: the relay to YouTube, from its FFmpeg's progress, every second. `speed` is FFmpeg's, the average since that relay started, so a sudden drop shows only as a slow slide. The rate in a given minute is the change in `out_time_seconds` divided by the change in `timestamp`.
+- **`cpu_metrics`**: every 10 seconds (`src/cpu_metrics.py`). CPU use of the app, the overlay FFmpeg, the relay FFmpeg, and auto-zoom's tap and decoder, as % of one core (as in `top`), plus the 1-minute load average, the whole machine's CPU %, the three busiest other processes, the phase, and auto-zoom's state, mode and detection time. A process's first reading is empty: its CPU use is measured between readings.
+
+Per minute, for example:
+
+```sh
+sqlite3 -header -column data/<run>/stream-metrics.sqlite3 "
+  SELECT strftime('%H:%M', timestamp, 'unixepoch', 'localtime') AS minute,
+         round(avg(load_1m), 1) AS load, round(avg(overlay_ffmpeg_cpu)) AS overlay,
+         round(avg(app_cpu)) AS app, max(auto_zoom_active) AS zoom, max(phase) AS phase
+  FROM cpu_metrics GROUP BY minute"
+```
+
 ## Paths
 
 - `app.py` finds `config/` and `data/` relative to itself (`repo_dir`), so it runs from any checkout.

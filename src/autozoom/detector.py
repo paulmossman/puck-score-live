@@ -63,6 +63,8 @@ class Detector(object):
         self.conf, self.iou = conf, iou
         options = ort.SessionOptions()
         options.log_severity_level = 3
+        # Don't busy-wait between detections: same results, far less CPU and heat.
+        options.add_session_config_entry('session.intra_op.allow_spinning', '0')
         chosen = pick_providers(ort.get_available_providers(), providers)
         self.session = ort.InferenceSession(model, sess_options=options, providers=chosen)
         self.providers = self.session.get_providers()

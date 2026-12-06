@@ -1012,7 +1012,7 @@
 
         .relay-metrics-controls {
             position: absolute;
-            left: 42px;
+            left: 8px;
             bottom: 0;
             color: #000;
             font: 700 11px "Avenir Next", "Helvetica Neue", sans-serif;
@@ -1020,7 +1020,7 @@
 
         .relay-metrics-sample-time {
             position: absolute;
-            right: 8px;
+            right: 26px;
             bottom: 0;
             color: #000;
             font: 700 11px "Avenir Next", "Helvetica Neue", sans-serif;
@@ -1054,7 +1054,7 @@
         .relay-metrics canvas {
             display: block;
             width: 100%;
-            height: 204px;
+            height: 302px;
         }
 
         .option-row {
@@ -1510,11 +1510,10 @@
                         </div>
                     </div>
                     <div class="field-block auto-zoom-controls">
-                        <div class="field-label">Camera</div>
+                        <div class="field-label">Auto-Zoom</div>
                         <div class="option-row auto-zoom-row">
                             <label class="option-main" for="auto-zoom" title="Crop the picture to follow the play. Each phase change sets it to the phase's auto_zoom setting.">
                                 <input type="checkbox" id="auto-zoom">
-                                <span>Auto-zoom</span>
                             </label>
                             <span id="auto-zoom-status" class="auto-zoom-status"></span>
                         </div>
@@ -1623,7 +1622,7 @@
                         <div id="youtube-status" class="audio-value">Not connected</div>
                         <section id="relay-metrics" class="relay-metrics is-hidden" aria-label="YouTube relay metrics">
                             <div class="relay-metrics-chart-wrap">
-                                <canvas id="relay-metrics-chart" role="img" aria-label="Relay output, overall stream health, and speed over the last 15 minutes"></canvas>
+                                <canvas id="relay-metrics-chart" role="img" aria-label="Relay output, overall stream health, relay rate, encode CPU per video second, and thermal pressure over the last 15 minutes"></canvas>
                                 <div id="relay-metrics-sample-time" class="relay-metrics-sample-time" aria-hidden="true"></div>
                                 <div class="relay-metrics-controls">
                                     <label class="relay-metrics-window" for="relay-metrics-window">

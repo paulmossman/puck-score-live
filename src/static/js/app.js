@@ -5,6 +5,11 @@ let previewHls = null;
 let previewHlsRetryTimer = null;
 const previewHlsRetryMs = 3000;
 let relayMetricSamples = [];
+// The main FFmpeg's CPU % per second of video (from the CPU metrics, every 10 s),
+// and the server's thresholds for colouring it.
+let cpuCostSamples = [];
+let cpuCostThresholds = { marginal: 220, bad: 250 };
+const cpuCostColors = { good: '#2e7d32', marginal: '#d9a400', bad: '#c62828' };
 let relayHealthSamples = [];
 const youtubeCreatePendingKey = 'youtube-create-pending';
 const relayMetricsPollIntervalMs = 5000;
@@ -276,13 +281,13 @@ function youtubeStreamHealthText(activeDestination) {
     const youtubeUpdatedAt = Number.isFinite(updatedAtSeconds) && updatedAtSeconds > 0
         ? new Date(updatedAtSeconds * 1000)
         : null;
-    const hasYoutubeUpdatedAt = youtubeUpdatedAt && !Number.isNaN(youtubeUpdatedAt.getTime());
-    const displayedUpdatedAt = hasYoutubeUpdatedAt ? youtubeUpdatedAt : new Date();
-    const updateTimeLabel = hasYoutubeUpdatedAt ? 'Health updated' : 'Health checked';
-    const formattedUpdatedAt = new Intl.DateTimeFormat(undefined, {
-        timeStyle: 'medium'
-    }).format(displayedUpdatedAt);
-    details.push(`${updateTimeLabel}: ${formattedUpdatedAt}`);
+    // Only YouTube's own time for its health data; the time it was fetched says nothing.
+    if (youtubeUpdatedAt && !Number.isNaN(youtubeUpdatedAt.getTime())) {
+        const formattedUpdatedAt = new Intl.DateTimeFormat(undefined, {
+            timeStyle: 'medium'
+        }).format(youtubeUpdatedAt);
+        details.push(`Health updated: ${formattedUpdatedAt}`);
+    }
 
     const issues = Array.isArray(healthStatus.configurationIssues)
         ? healthStatus.configurationIssues
@@ -304,14 +309,24 @@ function drawRelayMetricsChart(samples) {
     // body's CSS zoom, so it is only used to keep the backing store sharp.
     const width = canvas.clientWidth;
     const height = canvas.clientHeight;
-    if (!width || !samples.length) {
+    // Drawn whenever the app runs: the relay's samples are only there while
+    // streaming to YouTube, the CPU samples always.
+    const latestTimestamp = Math.max(
+        samples.length ? samples[samples.length - 1].timestamp : 0,
+        cpuCostSamples.length ? cpuCostSamples[cpuCostSamples.length - 1].timestamp : 0
+    );
+    if (!width || !latestTimestamp) {
         return;
     }
+    // The latest output figure only while the relay is sending now, not one
+    // left from before a restart.
+    const relayIsCurrent = (sample) => Date.now() / 1000 - sample.timestamp < relayCurrentSeconds;
+    const latestRelaySample = samples.length && relayIsCurrent(samples[samples.length - 1])
+        ? samples[samples.length - 1] : {};
 
-    const latestSampleTime = new Date(samples[samples.length - 1].timestamp * 1000);
     const sampleTimeText = new Intl.DateTimeFormat(undefined, {
         timeStyle: 'medium'
-    }).format(latestSampleTime);
+    }).format(new Date(latestTimestamp * 1000));
     document.getElementById('relay-metrics-sample-time').textContent = sampleTimeText;
 
     const pixelRatio = (window.devicePixelRatio || 1) * (canvas.getBoundingClientRect().width / width);
@@ -321,58 +336,86 @@ function drawRelayMetricsChart(samples) {
     context.setTransform(pixelRatio, 0, 0, pixelRatio, 0, 0);
     context.clearRect(0, 0, width, height);
 
-    const left = 42;
-    const right = width - 8;
-    const chartWidth = Math.max(1, right - left);
+    const left = 8;
     const windowEnd = Date.now() / 1000;
     const windowSeconds = relayMetricsWindowMinutes * 60;
     const windowStart = windowEnd - windowSeconds;
-    const visibleHealthSamples = relayHealthSamples.filter((sample) => (
-        sample.timestamp >= windowStart && sample.timestamp <= windowEnd
-    ));
     const healthSymbols = { good: '✅', ok: '⚠️', bad: '🔻', noData: '❓' };
     const lanes = [
         {
             key: 'send_mbps',
             title: 'Output:',
-            latestValue: typeof samples[samples.length - 1].send_mbps === 'number'
-                ? `${samples[samples.length - 1].send_mbps.toFixed(2)} Mbps`
+            latestValue: typeof latestRelaySample.send_mbps === 'number'
+                ? `${latestRelaySample.send_mbps.toFixed(2)} Mbps`
                 : 'n/a',
             color: '#c45132',
             top: 12,
             height: 56,
-            maximum: Math.max(1, Math.ceil(Math.max(...samples.map((sample) => sample.send_mbps || 0)) * 2) / 2)
+            maximum: Math.max(1, Math.ceil(Math.max(0, ...samples.map((sample) => sample.send_mbps || 0)) * 2) / 2)
         },
-        {
-            key: 'speed',
-            title: 'Speed:',
-            latestValue: typeof samples[samples.length - 1].speed === 'number'
-                ? `${samples[samples.length - 1].speed.toFixed(2)}x`
-                : 'n/a',
-            color: '#087f70',
-            top: 140,
-            height: 56,
-            maximum: Math.max(1.5, Math.ceil(Math.max(...samples.map((sample) => sample.speed || 0)) * 2) / 2)
-        }
+        relayRateLane(samples, 122),
+        cpuCostLane(194)
     ];
+    const healthRowTop = 84;
+    const thermalRowTop = 266;
+
+    // The axis numbers go just right of the plot, in a margin as wide as the widest.
+    const axisLabelGap = 4;
+    const axisLabel = (lane, value) => value.toFixed(lane.maximum < 2 ? 1 : 0);
+    const axisValuesFor = (lane) => {
+        const minimum = lane.minimum || 0;
+        return [minimum, (minimum + lane.maximum) / 2, lane.maximum];
+    };
+    context.font = '700 11px "Avenir Next", "Helvetica Neue", sans-serif';
+    const axisLabelWidth = Math.max(...lanes.flatMap((lane) => (
+        axisValuesFor(lane).map((value) => context.measureText(axisLabel(lane, value)).width)
+    )));
+    const right = width - Math.ceil(axisLabelWidth) - axisLabelGap - 1;
+    const chartWidth = Math.max(1, right - left);
+    document.getElementById('relay-metrics-sample-time').style.right = `${width - right}px`;
 
     context.font = '700 11px "Avenir Next", "Helvetica Neue", sans-serif';
     context.lineWidth = 1;
-    const healthTitle = 'Overall stream health';
-    context.fillStyle = '#000';
-    context.fillText(healthTitle, 0, 90);
-    context.strokeStyle = 'rgba(31, 26, 23, 0.14)';
-    context.beginPath();
-    context.moveTo(left, 122);
-    context.lineTo(right, 122);
-    context.stroke();
-    const healthMarkerFontSize = Math.min(14, Math.max(8, chartWidth / Math.max(1, visibleHealthSamples.length) * 0.9));
-    context.font = `${healthMarkerFontSize}px "Apple Color Emoji", "Segoe UI Emoji", sans-serif`;
-    context.textAlign = 'center';
-    visibleHealthSamples.forEach((sample) => {
-        const x = left + (Math.max(0, Math.min(1, (sample.timestamp - windowStart) / windowSeconds)) * chartWidth);
-        context.fillText(healthSymbols[sample.status] || 'ℹ️', x, 124);
-    });
+    // A row of icons, one per sample, under a title: for values with only a few states.
+    const drawIconRow = (title, top, rowSamples, symbolFor) => {
+        context.font = '700 11px "Avenir Next", "Helvetica Neue", sans-serif';
+        context.textAlign = 'start';
+        context.fillStyle = '#000';
+        context.fillText(title, 0, top + 8);
+        const lineY = top + 24;
+        context.strokeStyle = 'rgba(31, 26, 23, 0.14)';
+        context.beginPath();
+        context.moveTo(left, lineY);
+        context.lineTo(right, lineY);
+        context.stroke();
+        const visible = rowSamples.filter((sample) => (
+            sample.timestamp >= windowStart && sample.timestamp <= windowEnd && symbolFor(sample)
+        ));
+        const markerFontSize = Math.min(14, Math.max(10, chartWidth / Math.max(1, visible.length) * 0.9));
+        context.font = `${markerFontSize}px "Apple Color Emoji", "Segoe UI Emoji", sans-serif`;
+        context.textAlign = 'center';
+        context.textBaseline = 'middle';
+        // Where icons would overlap, skip one unless it shows a change.
+        let lastX = -Infinity;
+        let lastSymbol = null;
+        visible.forEach((sample) => {
+            const x = left + (Math.max(0, Math.min(1, (sample.timestamp - windowStart) / windowSeconds)) * chartWidth);
+            const symbol = symbolFor(sample);
+            if (symbol === lastSymbol && x - lastX < markerFontSize * 1.2) {
+                return;
+            }
+            context.fillText(symbol, x, lineY);
+            lastX = x;
+            lastSymbol = symbol;
+        });
+        context.textBaseline = 'alphabetic';
+        context.textAlign = 'start';
+    };
+    drawIconRow('Overall stream health', healthRowTop, relayHealthSamples,
+        (sample) => healthSymbols[sample.status] || 'ℹ️');
+    const thermal = latestThermalPressure();
+    drawIconRow(`Thermal pressure: ${thermal === null ? 'n/a' : (thermalPressureNames[thermal] || String(thermal))}`,
+        thermalRowTop, cpuCostSamples, (sample) => thermalSymbol(sample.thermal_pressure));
     context.textAlign = 'start';
     context.font = '700 11px "Avenir Next", "Helvetica Neue", sans-serif';
     lanes.forEach((lane) => {
@@ -385,39 +428,192 @@ function drawRelayMetricsChart(samples) {
         context.strokeStyle = 'rgba(31, 26, 23, 0.14)';
         context.fillStyle = '#000';
         context.font = '700 11px "Avenir Next", "Helvetica Neue", sans-serif';
-        const axisValues = [0, lane.maximum / 2, lane.maximum];
-        axisValues.forEach((value) => {
-            const fraction = value / lane.maximum;
+        const minimum = lane.minimum || 0;
+        const span = lane.maximum - minimum;
+        axisValuesFor(lane).forEach((value) => {
+            const fraction = (value - minimum) / span;
             const y = plotBottom - (fraction * plotHeight);
             context.beginPath();
             context.moveTo(left, y);
             context.lineTo(right, y);
             context.stroke();
-            context.fillText(value.toFixed(lane.maximum < 2 ? 1 : 0), 0, y);
+            context.fillText(axisLabel(lane, value), right + axisLabelGap, y);
         });
 
-        context.strokeStyle = lane.color;
-        context.lineWidth = 2;
-        context.beginPath();
-        let started = false;
-        samples.forEach((sample) => {
+        const laneSamples = lane.samples || samples;
+        const pointFor = (sample) => {
             const value = sample[lane.key];
             if (typeof value !== 'number' || !Number.isFinite(value)) {
+                return null;
+            }
+            return {
+                value,
+                x: left + (Math.max(0, Math.min(1, (sample.timestamp - windowStart) / windowSeconds)) * chartWidth),
+                y: plotBottom - ((Math.max(minimum, Math.min(lane.maximum, value)) - minimum) / span * plotHeight)
+            };
+        };
+
+        if (lane.thresholds) {
+            // Faint lines where the colour changes.
+            context.setLineDash([3, 3]);
+            [['marginal', lane.thresholds.marginal], ['bad', lane.thresholds.bad]].forEach(([level, value]) => {
+                if (value > lane.maximum || value < minimum) {
+                    return;
+                }
+                const y = plotBottom - ((value - minimum) / span * plotHeight);
+                context.strokeStyle = cpuCostColors[level];
+                context.globalAlpha = 0.45;
+                context.beginPath();
+                context.moveTo(left, y);
+                context.lineTo(right, y);
+                context.stroke();
+            });
+            context.globalAlpha = 1;
+            context.setLineDash([]);
+        }
+
+        context.lineWidth = 2;
+        context.lineJoin = 'round';
+        // Relay samples from different sessions (e.g. before and after an app
+        // restart) aren't joined.
+        let previousSession = null;
+        const newSession = (sample) => {
+            const changed = sample.session_id !== undefined && previousSession !== null
+                && sample.session_id !== previousSession;
+            previousSession = sample.session_id === undefined ? null : sample.session_id;
+            return changed;
+        };
+        if (lane.colorFor) {
+            // Each segment in the colour of the later of its two points.
+            let previous = null;
+            laneSamples.forEach((sample) => {
+                const point = pointFor(sample);
+                if (newSession(sample)) {
+                    previous = null;
+                }
+                if (point && previous) {
+                    context.strokeStyle = lane.colorFor(point.value);
+                    context.beginPath();
+                    context.moveTo(previous.x, previous.y);
+                    context.lineTo(point.x, point.y);
+                    context.stroke();
+                } else if (point && !previous) {
+                    context.fillStyle = lane.colorFor(point.value);
+                    context.fillRect(point.x - 1, point.y - 1, 2, 2);
+                }
+                previous = point;
+            });
+            context.fillStyle = '#000';
+            return;
+        }
+        context.strokeStyle = lane.color;
+        context.beginPath();
+        let started = false;
+        laneSamples.forEach((sample) => {
+            const point = pointFor(sample);
+            if (newSession(sample)) {
+                started = false;
+            }
+            if (!point) {
                 started = false;
                 return;
             }
-            const x = left + (Math.max(0, Math.min(1, (sample.timestamp - windowStart) / windowSeconds)) * chartWidth);
-            const y = plotBottom - (Math.max(0, Math.min(lane.maximum, value)) / lane.maximum * plotHeight);
             if (started) {
-                context.lineTo(x, y);
+                context.lineTo(point.x, point.y);
             } else {
-                context.moveTo(x, y);
+                context.moveTo(point.x, point.y);
                 started = true;
             }
         });
         context.stroke();
     });
 
+}
+
+function cpuCostLevel(value) {
+    if (value >= cpuCostThresholds.bad) {
+        return 'bad';
+    }
+    return value >= cpuCostThresholds.marginal ? 'marginal' : 'good';
+}
+
+// Below 1.00 the stream is falling behind; above, it's catching up. Kept up,
+// the 30 s rate stays within 0.01 of 1.00. On Dec 5 YouTube reported "not
+// receiving enough video" from about 0.94, and the game fell to 0.70-0.89.
+const relayRateThresholds = { marginal: 0.98, bad: 0.93 };
+
+function relayRateLevel(value) {
+    if (value < relayRateThresholds.bad) {
+        return 'bad';
+    }
+    return value < relayRateThresholds.marginal ? 'marginal' : 'good';
+}
+
+// A relay sample older than this is from a relay that has stopped.
+const relayCurrentSeconds = 15;
+
+function relayRateLane(samples, top) {
+    const values = samples
+        .map((sample) => sample.relay_rate)
+        .filter((value) => typeof value === 'number' && Number.isFinite(value));
+    const last = samples.length ? samples[samples.length - 1] : null;
+    const latest = last && typeof last.relay_rate === 'number'
+        && Date.now() / 1000 - last.timestamp < relayCurrentSeconds ? last.relay_rate : null;
+    return {
+        key: 'relay_rate',
+        title: 'Relay rate:',
+        latestValue: latest === null ? 'n/a' : `${latest.toFixed(2)}x`,
+        colorFor: (value) => cpuCostColors[relayRateLevel(value)],
+        thresholds: relayRateThresholds,
+        top,
+        height: 56,
+        // 0.5 to 1.5, with 1.00 in the middle, unless the values go further.
+        minimum: Math.min(0.5, Math.floor(Math.min(0.5, ...values) * 2) / 2),
+        maximum: Math.max(1.5, Math.ceil(Math.max(0, ...values) * 2) / 2)
+    };
+}
+
+// macOS's thermal pressure levels (cpu_metrics.THERMAL_PRESSURE_LEVELS).
+const thermalPressureNames = ['Nominal', 'Moderate', 'Heavy', 'Trapping', 'Sleeping'];
+
+const thermalPressureSymbols = ['🟢', '🟡', '🔴'];
+
+function thermalSymbol(level) {
+    if (typeof level !== 'number' || !Number.isFinite(level)) {
+        return null;
+    }
+    return thermalPressureSymbols[Math.min(level, thermalPressureSymbols.length - 1)];
+}
+
+function latestThermalPressure() {
+    const values = cpuCostSamples
+        .map((sample) => sample.thermal_pressure)
+        .filter((value) => typeof value === 'number' && Number.isFinite(value));
+    return values.length ? values[values.length - 1] : null;
+}
+
+function cpuCostLane(top) {
+    const values = cpuCostSamples
+        .map((sample) => sample.cpu_per_video_second)
+        .filter((value) => typeof value === 'number' && Number.isFinite(value));
+    const latest = values.length ? values[values.length - 1] : null;
+    // From the relay while live on YouTube, otherwise the encoder's own progress.
+    const measured = cpuCostSamples.filter((sample) => typeof sample.cpu_per_video_second === 'number');
+    const fromEncoder = measured.length && measured[measured.length - 1].cpu_per_video_second_source === 'encoder';
+    return {
+        key: 'cpu_per_video_second',
+        title: 'Encode CPU per video second:',
+        latestValue: latest === null ? 'n/a' : `${Math.round(latest)}%${fromEncoder ? ' (encoder, not live)' : ''}`,
+        samples: cpuCostSamples,
+        colorFor: (value) => cpuCostColors[cpuCostLevel(value)],
+        thresholds: cpuCostThresholds,
+        top,
+        height: 56,
+        // It rarely goes below 150 (about 115 with auto-zoom off), so start
+        // there unless a lower value is shown.
+        minimum: Math.min(150, Math.floor(Math.min(150, ...values) / 50) * 50),
+        maximum: Math.max(300, Math.ceil(Math.max(0, ...values) / 50) * 50)
+    };
 }
 
 async function loadRelayMetrics() {
@@ -429,13 +625,17 @@ async function loadRelayMetrics() {
         }
         const data = await response.json();
         relayMetricSamples = Array.isArray(data.samples) ? data.samples : [];
-        const panel = document.getElementById('relay-metrics');
-        panel.classList.toggle('is-hidden', relayMetricSamples.length === 0);
-        if (!relayMetricSamples.length) {
-            return;
+        cpuCostSamples = Array.isArray(data.cpu_samples) ? data.cpu_samples : [];
+        relayHealthSamples = Array.isArray(data.health_samples) ? data.health_samples : [];
+        if (data.cpu_per_video_second_thresholds) {
+            cpuCostThresholds = data.cpu_per_video_second_thresholds;
         }
-
-        drawRelayMetricsChart(relayMetricSamples);
+        const panel = document.getElementById('relay-metrics');
+        const empty = !relayMetricSamples.length && !cpuCostSamples.length;
+        panel.classList.toggle('is-hidden', empty);
+        if (!empty) {
+            drawRelayMetricsChart(relayMetricSamples);
+        }
     } catch (error) {
         console.warn('Could not load relay metrics', error);
     }
@@ -447,7 +647,7 @@ function updateRelayMetricsWindowLabels() {
     document.querySelector('#relay-metrics-window').setAttribute('aria-valuetext', `${minutes} minutes`);
     document.querySelector('#relay-metrics-chart').setAttribute(
         'aria-label',
-        `Relay output, overall stream health, and speed over the last ${minutes} minutes`
+        `Relay output, overall stream health, relay rate, encode CPU per video second, and thermal pressure over the last ${minutes} minutes`
     );
 }
 
@@ -538,31 +738,16 @@ function renderYouTubeActions(data, canStop = false) {
     renderYouTubeBroadcastLink(data);
 }
 
-function recordYouTubeHealthSample(activeDestination) {
-    const healthStatus = activeDestination?.stream_status?.healthStatus?.status;
-    const status = healthStatus || 'noData';
-    const timestamp = Date.now() / 1000;
-    relayHealthSamples.push({ timestamp, status });
-    relayHealthSamples = relayHealthSamples.filter((sample) => timestamp - sample.timestamp <= 86400);
-    if (relayMetricSamples.length) {
-        drawRelayMetricsChart(relayMetricSamples);
-    }
-}
-
 async function loadYouTubeStatus(recordHealthSample = false) {
-    const response = await fetch('/api/youtube/status');
+    // The regular poll asks the app to record the stream's health in its
+    // metrics database, so the chart keeps it across restarts.
+    const response = await fetch(recordHealthSample ? '/api/youtube/status?record_health=1' : '/api/youtube/status');
     if (!response.ok) {
         setYoutubeStatus('YouTube unavailable', 'Could not load YouTube connection status.');
-        if (recordHealthSample) {
-            recordYouTubeHealthSample(null);
-        }
         return;
     }
 
     const data = await response.json();
-    if (recordHealthSample) {
-        recordYouTubeHealthSample(data.active_destination);
-    }
     youtubeChannels = Array.isArray(data.channel_choices) ? data.channel_choices : [];
     const oauthConfigured = Boolean(data.oauth_configured);
 
@@ -1089,9 +1274,6 @@ function renderAutoZoom(state) {
     } else {
         const detection = autoZoom.detect_ms == null ? '' : `, ${autoZoom.detect_ms} ms`;
         text = `${autoZoom.mode || 'On'} (${autoZoom.provider || 'CPU'}${detection})`;
-    }
-    if (autoZoom.stream_delay_sec) {
-        text += ` · stream delayed ${autoZoom.stream_delay_sec} s`;
     }
     status.textContent = text;
     status.title = text;
