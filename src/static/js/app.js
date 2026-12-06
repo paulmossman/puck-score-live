@@ -1263,9 +1263,6 @@ function renderAutoZoom(state) {
         const detection = autoZoom.detect_ms == null ? '' : `, ${autoZoom.detect_ms} ms`;
         text = `${autoZoom.mode || 'On'} (${autoZoom.provider || 'CPU'}${detection})`;
     }
-    if (autoZoom.stream_delay_sec) {
-        text += ` · stream delayed ${autoZoom.stream_delay_sec} s`;
-    }
     status.textContent = text;
     status.title = text;
     status.classList.toggle('is-warning', warning);
