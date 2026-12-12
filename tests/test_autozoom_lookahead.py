@@ -58,19 +58,43 @@ class LookAheadTests(unittest.TestCase):
 
     def test_faceoff_framing_held_until_the_drop(self):
         # Players keep closing in until the puck drops at t=8; the framing shown
-        # holds for the last 3 s instead of creeping in (and through the drop).
+        # is the faceoff just before the drop, held (no creeping in on the
+        # players) through the drop.
         def at(t):
             if t < 8:
                 return 'faceoff', [0.6, 0.5, max(0.9 - 0.05 * t, 0.4)]
             if t < 9:
                 return 'drop', None
             return 'play', [0.6, 0.5, 0.5]
-        out = plan(3, at, 14)
-        held = out[6.0][1]
-        for t in (6.5, 7.0, 7.9, 8.5):
-            for got, want in zip(out[t][1], held):
-                self.assertAlmostEqual(got, want, delta=0.01)
-        self.assertGreater(out[3.0][1][2], held[2])     # it was zooming in before that
+        out = plan(5, at, 14)
+        for t in (7.0, 7.5, 7.9, 8.5):
+            self.assertAlmostEqual(out[t][1][2], 0.525, delta=0.015, msg=t)
+            self.assertAlmostEqual(out[t][1][0], 0.6, delta=0.01, msg=t)
+
+    def test_faceoff_zooms_in_only_when_the_drop_is_in_sight(self):
+        # A long stoppage, the faceoff locked from t=10, the clock starts at t=30.
+        def at(t):
+            if t < 2:
+                return 'whistle', [0.5, 0.5, 1.0]
+            if t < 10:
+                return 'faceoff', [0.55, 0.5, 0.5]
+            if t < 30:
+                return 'locked', [0.6, 0.55, 0.45]
+            if t < 31:
+                return 'drop', None
+            return 'play', [0.6, 0.5, 0.55]
+        for delay in (2.5, 4.5):
+            out = plan(delay, at, 40)
+            lead = min(delay, 3.5)
+            before = [out[round(t / 10.0, 1)][1] for t in range(0, int((30 - lead) * 10))]
+            self.assertTrue(all(box == [0.5, 0.5, 1.0] for box in before), delay)  # full frame until then
+            self.assertLess(out[29.9][1][2], 0.48, delay)                           # zoomed in at the start
+            self.assertAlmostEqual(out[30.5][1][0], 0.6, delta=0.01)                # held through the drop
+
+    def test_a_stoppage_without_a_drop_never_zooms_in(self):
+        # The end of a period: the clock stops and the players gather at the bench.
+        out = plan(4.5, lambda t: ('play', [0.4, 0.5, 0.6]) if t < 5 else ('locked', [0.3, 0.6, 0.4]), 60)
+        self.assertGreater(min(out[round(t / 10.0, 1)][1][2] for t in range(100, 600)), 0.999)
 
 
 if __name__ == '__main__':

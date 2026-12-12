@@ -11,12 +11,14 @@ old, decides its framing from what came before and after it:
   - smooth: a centred (Hann-weighted) average over the steps either side,
             which is smooth without lagging. So the zoom-out after a whistle
             starts as the whistle blows, not when the clock is stopped.
-  - faceoff: zoom in as the faceoff gets ready (AutoZoom's level); a locked
-            faceoff framing is held exactly. In the last few seconds before the
-            puck drop (known, thanks to the delay), the framing shown is held
-            through the drop (no creeping in on the players); afterwards, the
-            smoothing eases into following the play.
-            (FACEOFF_CAP below 1 zooms in only part of the way until then.)
+  - faceoff: stay on the full frame through a stoppage, and zoom in on the
+            faceoff only once the puck drop (the clock starting, known thanks
+            to the delay) is in sight: at most FACEOFF_LEAD seconds before
+            it. The framing is the faceoff as it is just before the drop (the
+            locked framing, if AutoZoom locked one), held through the drop (no
+            creeping in on the players); afterwards, the smoothing eases into
+            following the play. A stoppage that never ends in a drop (the end
+            of a period, players chatting at the bench) never zooms in.
   - pans:   when the phone is about to pan, ease out to the full frame so it's
             there when the pan starts; after a pan, the smoothing eases back in.
 
@@ -31,7 +33,12 @@ FULL = [0.5, 0.5, 1.0]
 HOLD_MODES = ('panning', 'off')     # full frame
 FACEOFF_MODES = ('faceoff', 'locked')
 FOLLOW_MODES = ('play', 'settling')
-FACEOFF_CAP = 1.0                   # how far a faceoff zooms in before the drop is in sight
+# A faceoff zooms in at most this long before the clock starts (and no earlier
+# than the look-ahead lets it see the start). The operator starts the clock a
+# moment after the puck actually drops, so the zoom-in should be over well
+# before the clock starts: it takes about 2 s with the speed limits and eases.
+FACEOFF_LEAD = 3.5                  # seconds
+FACEOFF_SETTLED = 0.5               # the faceoff framing: the players' widest over the last this many seconds
 # "Never cut the play": the output is made to contain the framing wanted around
 # each moment, averaged over this many seconds either side (the framing wanted
 # at a single step jitters with each detection, and that jitter would show).
@@ -100,7 +107,8 @@ class LookAhead(object):
         self.ramp_early = 5 * max(self.post_tau, zoom_tau)
         self.ramp = max(min(0.6 * delay, 2.5, delay - self.ramp_early - 0.1), 0.5)
         self.ramp_in = 1.2                             # ... and back in after one
-        self.hold = int(round(min(delay, 3.0) * fps))  # faceoff framing frozen this long before the drop
+        self.faceoff_lead = int(round(min(delay, FACEOFF_LEAD) * fps))   # zoom in on a faceoff this long before the drop
+        self.settled = max(int(round(FACEOFF_SETTLED * fps)), 1)
         self.max_move = MAX_MOVE / fps
         self.max_zoom_change = MAX_ZOOM_CHANGE / fps
         self.last = None       # the last box output
@@ -150,7 +158,7 @@ class LookAhead(object):
         if self.mode[k] in HOLD_MODES:
             return list(FULL)
         if self.mode[k] in FACEOFF_MODES:
-            return _lerp(FULL, self.held[k], min(self.level[k], FACEOFF_CAP))
+            return self._faceoff_box(k)
         def ahead(steps):
             j = k
             while j + 1 < min(k + steps + 1, n) and self.mode[j + 1] == self.mode[k]:
@@ -202,14 +210,32 @@ class LookAhead(object):
                 acc[d] += w * self.held[j][d]
         return [a / total for a in acc] if total else list(self.held[k])
 
-    def _drop_ahead(self, k):
-        """Is the puck dropped (the clock restarted) within the hold time after step k?"""
-        for j in range(k + 1, min(k + self.hold + 1, len(self.t))):
+    def _drop_after(self, k):
+        """The kept index of the puck drop (the clock restarting) ending the
+        faceoff at step k, if it's within faceoff_lead steps; otherwise None."""
+        for j in range(k + 1, min(k + self.faceoff_lead + 1, len(self.t))):
             if self.mode[j] in ('drop', 'play'):
-                return True
+                return j
             if self.mode[j] not in FACEOFF_MODES:
-                return False
-        return False
+                return None
+        return None
+
+    def _faceoff_box(self, k):
+        """What a faceoff step shows: the full frame, unless the drop is in
+        sight; then the faceoff's framing just before the drop: the locked
+        framing, or the widest edges of the players' group over the last
+        FACEOFF_SETTLED seconds."""
+        d = self._drop_after(k)
+        if d is None:
+            return list(FULL)
+        if self.mode[d - 1] == 'locked':
+            return list(self.held[d - 1])
+        boxes = [self.held[j] for j in range(max(d - self.settled, k), d)]
+        x0 = min(b[0] - b[2] / 2 for b in boxes)
+        x1 = max(b[0] + b[2] / 2 for b in boxes)
+        y0 = min(b[1] - b[2] / 2 for b in boxes)
+        y1 = max(b[1] + b[2] / 2 for b in boxes)
+        return [(x0 + x1) / 2, (y0 + y1) / 2, max(x1 - x0, y1 - y0)]
 
     def _output(self, i):
         k = i - self.base
@@ -224,14 +250,12 @@ class LookAhead(object):
             box = list(self.frozen or self.last or self.held[k])   # hold through the drop
         elif mode in FACEOFF_MODES and self.frozen is not None:
             box = list(self.frozen)
-        elif mode == 'locked':
-            box = list(self.held[k])
-            if self._drop_ahead(k):
-                self.frozen = list(box)
+        elif mode in FACEOFF_MODES:
+            box = self._faceoff_box(k)
+            if self._drop_after(k) is not None:
+                self.frozen = list(box)                 # the drop is coming: hold this framing
         else:
             box = self._smoothed(k)
-            if mode == 'faceoff' and self._drop_ahead(k):
-                self.frozen = list(box)                 # the drop is coming: hold this framing
             # About to pan: ease out to the full frame.
             for j in range(k + 1, n):
                 dt = self.t[j] - t

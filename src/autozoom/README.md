@@ -15,12 +15,14 @@ the phone pans.
   game period, and whether the game clock is running, it picks a mode and the
   framing it wants. It follows the play while the clock runs (pinning the
   edge at the end boards when the play is in a corner), zooms out at the
-  whistle, zooms in as the faceoff gets ready (centred on the official), and
-  holds that framing through the puck drop.
+  whistle, and finds the faceoff framing as the faceoff gets ready (centred
+  on the official).
 - `lookahead.py`: when and how smoothly. The stream is delayed by a few
   seconds, and the auto-zoom runs on the undelayed picture, so the framing of
   each moment is planned knowing what happens next: no lag behind the play,
-  an easy zoom-out before the phone pans, and the faceoff framing held until
+  an easy zoom-out before the phone pans, a zoom-in on the faceoff only in
+  the last few seconds before the clock starts (never in a stoppage that
+  doesn't end in a puck drop), and the faceoff framing held until
   the puck drops. Without a delay, `zoom.py` smooths on its own.
 
 - `model.py`: which model version is used. It's pinned (`MODEL_TAG`, now
@@ -74,7 +76,7 @@ The training and test games are set at the top of `training/__main__.py`.
 
 `work/clips.csv` lists moments from feedback on the full-game renders (game,
 start, end, what), in the renders' video time. `clips` re-renders each with
-the current auto-zoom (`--lookahead 3` by default) and writes
+the current auto-zoom (`--lookahead 5` by default) and writes
 `work/renders/clips/<n>-<game>-<tag>.mp4`, with the full render's picture on
 the left and the new one on the right. Add new feedback moments to the list,
 so every change is checked against all of them.

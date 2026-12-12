@@ -81,7 +81,7 @@ def auto_zoom_number(key, default, low, high):
     except (TypeError, ValueError):
         return default
 
-auto_zoom_delay_sec = auto_zoom_number('delay_sec', 3.0, 1.5, 10.0)
+auto_zoom_delay_sec = auto_zoom_number('delay_sec', 5.0, 1.5, 10.0)
 auto_zoom_providers = str(auto_zoom_config.get('providers') or 'auto').lower()
 auto_zoom_phase_names = [phase['name'] for phase in phase_configurations if phase.get('auto_zoom') is True]
 

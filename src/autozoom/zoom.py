@@ -37,7 +37,9 @@ gathered at the official and all standing still for a couple of seconds. Then
 it zooms in, centred on the official, and locks the framing until the puck
 drops; widens it if a player leaves it, but never zooms further in; and lets
 go if the players start moving again. ('gradual', the earlier behaviour, zooms
-in step by step as the players gather.)
+in step by step as the players gather.) With look-ahead, LookAhead shows none
+of this until the puck drop is in sight: it stays on the full frame, then
+zooms in on the faceoff framing just before the drop.
 
 Python 3.9 compatible: this runs inside the app.
 """

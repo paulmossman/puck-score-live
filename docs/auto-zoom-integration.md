@@ -69,7 +69,7 @@ flowchart TD
 flowchart TD
     PHONE["Phone (PRISM)"] -->|RTMP| MTX["MediaMTX"]
     MTX --> TAP["Tap FFmpeg<br/>-c copy to MPEG-TS"]
-    TAP --> DELAY["DelayLine<br/>holds the stream for delay_sec (default 3 s)"]
+    TAP --> DELAY["DelayLine<br/>holds the stream for delay_sec (default 5 s)"]
 
     DELAY -->|now| DEC["Analysis FFmpeg<br/>960x540, 10 fps, BGR"]
     DELAY -->|"delay_sec later, via TCP"| OVERLAY
@@ -107,7 +107,7 @@ flowchart TD
 ## What it should do
 
 - **Delay:** the outgoing stream (YouTube and the preview) is delayed by a
-  fixed few seconds, 3 by default (`auto_zoom.delay_sec`). The auto-zoom
+  fixed few seconds, 5 by default (`auto_zoom.delay_sec`). The auto-zoom
   runs on the undelayed picture, so it knows what happens next when it frames
   each moment.
 - **Same picture everywhere:** the preview shows exactly what goes to
@@ -348,7 +348,7 @@ the render, allowing for the start time.
    ```yaml
    auto_zoom:
      enabled: true
-     delay_sec: 3          # stream delay = look-ahead; change takes effect on the next stream start
+     delay_sec: 5          # stream delay = look-ahead; change takes effect on the next stream start
      overlay_lead_sec: 0   # show overlay changes this much sooner than the video delay
      providers: auto       # or cpu
    ```

@@ -91,7 +91,7 @@ def main():
     s.add_argument('--batch', type=int, default=8)
     s = sub.add_parser('clips')
     s.add_argument('--model', default=None, help='ONNX model (default: the pinned release, see src/autozoom/model.py)')
-    s.add_argument('--lookahead', type=float, default=3.0)
+    s.add_argument('--lookahead', type=float, default=5.0)
     s.add_argument('--tag', default='new', help='names this round in the output files')
     s.add_argument('--only', type=int, nargs='*', help='clip numbers (default: all)')
     s.add_argument('--replan', action='store_true',
@@ -100,7 +100,7 @@ def main():
     s.add_argument('video')
     s.add_argument('events', help='text file of "m:ss: Play starts" / "m:ss: Play stops" lines')
     s.add_argument('--model', default=None, help='ONNX model (default: the pinned release, see src/autozoom/model.py)')
-    s.add_argument('--lookahead', type=float, default=3.0)
+    s.add_argument('--lookahead', type=float, default=5.0)
     s.add_argument('--faceoff-zoom', choices=['confident', 'gradual'], default=az_default_faceoff_zoom(),
                    help="in a stoppage: 'confident' stays zoomed out until the faceoff is clearly about to "
                         "happen; 'gradual' (earlier behaviour) zooms in as players gather")

@@ -39,7 +39,7 @@ teams:
 # delay_sec, so the auto-zoom can see what's coming before it frames each moment.
 # The model downloads from GitHub the first time (src/autozoom/model.py).
 auto_zoom:
-  delay_sec: 3  # 1.5 to 10. Applies from the next stream start.
+  delay_sec: 5  # 1.5 to 10. Applies from the next stream start. Below 5, a faceoff zoom may still be zooming in as the puck drops.
   providers: auto  # auto (CoreML, CUDA or DirectML if there is one) or cpu.
 
 phases:

@@ -66,7 +66,7 @@ Options:
 | Option | Default | |
 |---|---|---|
 | `--model FILE.onnx` | the pinned release | try another model, such as a newly trained one (`src/autozoom/training/data/work/models/autozoom-detector.onnx`) |
-| `--lookahead SECONDS` | 3 | the stream delay that lets auto-zoom plan ahead; `0` shows it without look-ahead |
+| `--lookahead SECONDS` | 5 | the stream delay that lets auto-zoom plan ahead; `0` shows it without look-ahead |
 | `--smoothing MODE` | `steady` | how smoothly the framing follows. `steady`: each edge held at its widest for a moment (a player missed by one detection doesn't shrink the framing), and the zoom eased more slowly than the position. `responsive`: the earlier smoothing, which follows changes sooner but "breathes" (zooms in and out) more |
 | `--replan` | | reuse the saved analysis (`<video name>-<faceoff zoom>.steps.json`) and only re-run the smoothing and the render: about 1 minute instead of 2, for trying `--smoothing` or `--lookahead` |
 | `--faceoff-zoom MODE` | `confident` | how a stoppage zooms in. `confident`: stay zoomed out until the faceoff is clearly about to happen (the official crouches, or at least four players are gathered at the official and standing still for 2 s, at least 8 s after the whistle). `gradual`: the earlier behaviour, zooming in step by step as the players gather |
