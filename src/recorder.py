@@ -133,6 +133,12 @@ class IncomingRecorder:
         with self.lock:
             return self.process is not None and self.process.poll() is None
 
+    def pid(self):
+        # The recording FFmpeg's process ID, or None when not recording.
+        with self.lock:
+            running = self.process is not None and self.process.poll() is None
+            return self.process.pid if running else None
+
     def input_url(self):
         with self.lock:
             return self.recording.input_url if self.recording else None

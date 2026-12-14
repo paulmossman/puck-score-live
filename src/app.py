@@ -721,13 +721,14 @@ def initialize_metrics_database():
                     phase TEXT,
                     battery_percent REAL,
                     power_plugged INTEGER,
-                    thermal_pressure INTEGER
+                    thermal_pressure INTEGER,
+                    recorder_ffmpeg_cpu REAL
                 )
             ''')
             # Columns added later; a run's existing database gets them too.
             cpu_columns = {row[1] for row in connection.execute('PRAGMA table_info(cpu_metrics)')}
             for column, column_type in (('battery_percent', 'REAL'), ('power_plugged', 'INTEGER'),
-                                        ('thermal_pressure', 'INTEGER')):
+                                        ('thermal_pressure', 'INTEGER'), ('recorder_ffmpeg_cpu', 'REAL')):
                 if column not in cpu_columns:
                     connection.execute(f'ALTER TABLE cpu_metrics ADD COLUMN {column} {column_type}')
             connection.execute('CREATE INDEX IF NOT EXISTS cpu_metrics_time ON cpu_metrics(timestamp)')
@@ -795,6 +796,7 @@ def store_cpu_metric(sampler):
         'relay_ffmpeg': process_pid(relay_ffmpeg_process),
         'autozoom_tap': process_pid(pipeline['tap']) if pipeline else None,
         'autozoom_decoder': process_pid(pipeline['decoder']) if pipeline else None,
+        'recorder_ffmpeg': incoming_recorder.pid(),
     })
     load, system_cpu = system_load()
     battery_percent, power_plugged = battery()
@@ -811,12 +813,12 @@ def store_cpu_metric(sampler):
             '''INSERT INTO cpu_metrics
                (timestamp, load_1m, system_cpu_percent, app_cpu, overlay_ffmpeg_cpu, relay_ffmpeg_cpu,
                 autozoom_tap_cpu, autozoom_decoder_cpu, other_processes, auto_zoom_active, auto_zoom_mode,
-                auto_zoom_detect_ms, phase, battery_percent, power_plugged, thermal_pressure)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)''',
+                auto_zoom_detect_ms, phase, battery_percent, power_plugged, thermal_pressure, recorder_ffmpeg_cpu)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)''',
             (time.time(), load, system_cpu, cpu['app'], cpu['overlay_ffmpeg'], cpu['relay_ffmpeg'],
              cpu['autozoom_tap'], cpu['autozoom_decoder'], cpu['others'], int(auto_zoom_active),
              auto_zoom_status['mode'], auto_zoom_status['detect_ms'], phase, battery_percent,
-             None if power_plugged is None else int(power_plugged), thermal),
+             None if power_plugged is None else int(power_plugged), thermal, cpu['recorder_ffmpeg']),
         )
 
 def monitor_cpu():
