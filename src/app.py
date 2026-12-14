@@ -343,9 +343,9 @@ runtime_youtube_destination = {
 # support them.
 youtube_resolutions = ('144p', '240p', '360p', '480p', '720p', '1080p')
 
-default_youtube_max_height = 1080
+default_youtube_height = 1080
 
-def parse_youtube_max_height(value):
+def parse_youtube_height(value):
     # "1080p" -> 1080, or None if it isn't one of youtube_resolutions.
     return int(value[:-1]) if value in youtube_resolutions else None
 
@@ -398,12 +398,12 @@ def youtube_output_config(key, old_key):
         return old_key, config[old_key]
     return key, config.get(key)
 
-def configured_youtube_max_height():
+def configured_youtube_height():
     key, value = youtube_output_config('youtube_resolution', 'youtube_max_resolution')
-    height = parse_youtube_max_height(value)
+    height = parse_youtube_height(value)
     if height is None and value is not None:
         print(f"Ignoring invalid {key}: {value!r}", flush=True)
-    return height or default_youtube_max_height
+    return height or default_youtube_height
 
 def configured_youtube_max_bitrate_kbps():
     key, value = youtube_output_config('youtube_bitrate', 'youtube_max_bitrate')
@@ -415,15 +415,16 @@ def configured_youtube_max_bitrate_kbps():
     return kbps
 
 # The YouTube output settings for the program feed, which the relay copies to
-# YouTube. Both are caps: the resolution is lowered to this height but never
-# raised, and x264 uses up to this bitrate. They start from the config and can
-# be changed from the UI (set_youtube_output_settings), which restarts the
-# overlay FFmpeg. Changed under process_lock.
-youtube_max_height = configured_youtube_max_height()
+# YouTube. The resolution is the one sent, except that a lower-resolution
+# incoming stream is sent as it is, not scaled up: the incoming resolution is
+# the real maximum. The bitrate is a cap: x264 uses up to it. They start
+# from the config and can be changed from the UI (set_youtube_output_settings),
+# which restarts the overlay FFmpeg. Changed under process_lock.
+youtube_height = configured_youtube_height()
 youtube_max_bitrate_kbps = configured_youtube_max_bitrate_kbps()
 # "Create New Stream" lets YouTube detect the resolution and frame rate,
 # because the API can't change them once the stream exists, and they change
-# with the caps above and the incoming stream.
+# with the settings above and the incoming stream.
 youtube_stream_resolution = 'variable'
 youtube_stream_frame_rate = 'variable'
 inactive_youtube_broadcast_statuses = {'complete', 'deleted'}
@@ -1133,18 +1134,18 @@ def preview_video_encoder_options():
                 '-b:v', '6M']
     return ['-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-preset', 'veryfast', '-tune', 'zerolatency']
 
-def set_youtube_output_settings(max_height, max_bitrate_kbps):
+def set_youtube_output_settings(height, max_bitrate_kbps):
     # Restarts the overlay FFmpeg (and with it the relay) when the stream is
     # running, since the caps are part of its x264 encode and filter graph.
     # Returns whether it's restarting.
-    global youtube_max_height, youtube_max_bitrate_kbps
+    global youtube_height, youtube_max_bitrate_kbps
     with process_lock:
-        if (max_height, max_bitrate_kbps) == (youtube_max_height, youtube_max_bitrate_kbps):
+        if (height, max_bitrate_kbps) == (youtube_height, youtube_max_bitrate_kbps):
             return False
-        youtube_max_height = max_height
+        youtube_height = height
         youtube_max_bitrate_kbps = max_bitrate_kbps
         bitrate_text = f'{max_bitrate_kbps}k' if max_bitrate_kbps else 'uncapped'
-        print(f"YouTube output settings: {max_height}p, {bitrate_text}", flush=True)
+        print(f"YouTube output settings: {height}p, {bitrate_text}", flush=True)
         restarting = is_ffmpeg_running()
     if restarting:
         threading.Thread(target=restart_ffmpeg_for_output_settings, daemon=True).start()
@@ -1165,8 +1166,8 @@ def program_scale_filter(input_label, output_label):
     # Caps the shorter side of the program feed, like resolution_label, and
     # keeps the aspect ratio. Scaling after the overlay keeps it the same size
     # relative to the frame. -2 keeps the other side even, as x264 requires.
-    width = f"if(lt(iw,ih),min(iw,{youtube_max_height}),-2)"
-    height = f"if(lt(iw,ih),-2,min(ih,{youtube_max_height}))"
+    width = f"if(lt(iw,ih),min(iw,{youtube_height}),-2)"
+    height = f"if(lt(iw,ih),-2,min(ih,{youtube_height}))"
     return f"[{input_label}]scale=w='{width}':h='{height}'[{output_label}]"
 
 def message_filter_options(layout):
@@ -1281,14 +1282,14 @@ def current_state_payload():
         # settings, or just the settings while there's no incoming stream.
         'outgoing': {
             'live': relay_running,
-            'resolution': (resolution_label(incoming_video_resolution, youtube_max_height)
-                           if incoming_video_resolution else f'{youtube_max_height}p'),
+            'resolution': (resolution_label(incoming_video_resolution, youtube_height)
+                           if incoming_video_resolution else f'{youtube_height}p'),
             # The relay copies the video, so its frame rate is the incoming one.
             'fps': incoming_video_frame_rate,
             'bitrate_kbps': youtube_max_bitrate_kbps,
         },
         'settings': {
-            'resolution': f'{youtube_max_height}p',
+            'resolution': f'{youtube_height}p',
             'bitrate_kbps': youtube_max_bitrate_kbps,
         },
     }
@@ -3545,8 +3546,8 @@ def update_stream_output_settings():
     # {"resolution": "720p", "bitrate_kbps": 3000}; a null or 0 bitrate is
     # uncapped. Lasts until the app restarts; the config isn't changed.
     data = request.get_json(silent=True) or {}
-    max_height = parse_youtube_max_height(data.get('resolution'))
-    if max_height is None:
+    height = parse_youtube_height(data.get('resolution'))
+    if height is None:
         return jsonify({'error': f"resolution must be one of {', '.join(youtube_resolutions)}"}), 400
     bitrate = data.get('bitrate_kbps')
     if bitrate in (None, '', 0):
@@ -3555,7 +3556,7 @@ def update_stream_output_settings():
         max_bitrate_kbps = bitrate
     else:
         return jsonify({'error': 'bitrate_kbps must be a whole number of kbps, or empty for no cap'}), 400
-    restarted = set_youtube_output_settings(max_height, max_bitrate_kbps)
+    restarted = set_youtube_output_settings(height, max_bitrate_kbps)
     return jsonify({'restarted': restarted, 'stream_quality': current_state_payload()['stream_quality']})
 
 @app.route('/on_publish', methods=['GET', 'POST'])
