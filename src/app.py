@@ -243,6 +243,10 @@ stream_monitor_interval_seconds = float(config.get('stream_monitor_interval_seco
 # when there is no stream. Overlay sizes scale with it (see overlay_layout).
 incoming_video_resolution = None
 incoming_video_frame_rate = None
+# The incoming stream's bitrate, from the byte count MediaMTX reports for its
+# path (incoming_bitrate_kbps); recent (time, bytes) readings, for the rate.
+incoming_byte_samples = []
+incoming_bitrate_window_seconds = 5.0
 default_video_resolution = '1280x720'
 overlay_preview_background = '0x1b262d'
 # MediaMTX runs on the same machine as the app.
@@ -347,7 +351,7 @@ def parse_youtube_max_bitrate_kbps(value):
     return kbps if kbps > 0 else None
 
 # docs/bitrate-table.md is the one copy of the minimum and recommended
-# bitrate for each resolution; the output limits dialog shows it.
+# bitrate for each resolution; the output settings dialog shows it.
 bitrate_guide_file = os.path.join(repo_dir, 'docs', 'bitrate-table.md')
 bitrate_guide_row = re.compile(r'^\s*\|\s*`([0-9]+p)`\s*\|\s*`([^`]+)`\s*\|\s*`([^`]+)`\s*\|\s*$')
 
@@ -359,7 +363,7 @@ def load_bitrate_guide():
         with open(path, encoding='utf-8') as guide_file:
             lines = guide_file.read().splitlines()
     except OSError:
-        print(f"{bitrate_guide_file} not found; the output limits dialog has no bitrate guide", flush=True)
+        print(f"{bitrate_guide_file} not found; the output settings dialog has no bitrate guide", flush=True)
         return []
     guide = []
     for line in lines:
@@ -377,25 +381,35 @@ def load_bitrate_guide():
 
 bitrate_guide = load_bitrate_guide()
 
+def youtube_output_config(key, old_key):
+    # (key, value): the setting under its name, or under the name it had
+    # before (youtube_max_...), which older config files still use.
+    if key not in config and old_key in config:
+        print(f"Config: {old_key} is now called {key}", flush=True)
+        return old_key, config[old_key]
+    return key, config.get(key)
+
 def configured_youtube_max_height():
-    value = config.get('youtube_max_resolution')
+    key, value = youtube_output_config('youtube_resolution', 'youtube_max_resolution')
     height = parse_youtube_max_height(value)
     if height is None and value is not None:
-        print(f"Ignoring invalid youtube_max_resolution: {value!r}", flush=True)
+        print(f"Ignoring invalid {key}: {value!r}", flush=True)
     return height or default_youtube_max_height
 
 def configured_youtube_max_bitrate_kbps():
-    value = config.get('youtube_max_bitrate')
+    key, value = youtube_output_config('youtube_bitrate', 'youtube_max_bitrate')
     if value is None or not str(value).strip():
         return None
     kbps = parse_youtube_max_bitrate_kbps(value)
     if kbps is None:
-        print(f"Ignoring invalid youtube_max_bitrate: {value!r}", flush=True)
+        print(f"Ignoring invalid {key}: {value!r}", flush=True)
     return kbps
 
-# The caps on the program feed, which the relay copies to YouTube. They start
-# from the config and can be changed from the UI (set_youtube_output_limits),
-# which restarts the overlay FFmpeg. Changed under process_lock.
+# The YouTube output settings for the program feed, which the relay copies to
+# YouTube. Both are caps: the resolution is lowered to this height but never
+# raised, and x264 uses up to this bitrate. They start from the config and can
+# be changed from the UI (set_youtube_output_settings), which restarts the
+# overlay FFmpeg. Changed under process_lock.
 youtube_max_height = configured_youtube_max_height()
 youtube_max_bitrate_kbps = configured_youtube_max_bitrate_kbps()
 # "Create New Stream" lets YouTube detect the resolution and frame rate,
@@ -1094,7 +1108,7 @@ def preview_video_encoder_options():
                 '-b:v', '6M']
     return ['-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-preset', 'veryfast', '-tune', 'zerolatency']
 
-def set_youtube_output_limits(max_height, max_bitrate_kbps):
+def set_youtube_output_settings(max_height, max_bitrate_kbps):
     # Restarts the overlay FFmpeg (and with it the relay) when the stream is
     # running, since the caps are part of its x264 encode and filter graph.
     # Returns whether it's restarting.
@@ -1105,20 +1119,20 @@ def set_youtube_output_limits(max_height, max_bitrate_kbps):
         youtube_max_height = max_height
         youtube_max_bitrate_kbps = max_bitrate_kbps
         bitrate_text = f'{max_bitrate_kbps}k' if max_bitrate_kbps else 'uncapped'
-        print(f"YouTube output limits: {max_height}p, {bitrate_text}", flush=True)
+        print(f"YouTube output settings: {max_height}p, {bitrate_text}", flush=True)
         restarting = is_ffmpeg_running()
     if restarting:
-        threading.Thread(target=restart_ffmpeg_for_output_limits, daemon=True).start()
+        threading.Thread(target=restart_ffmpeg_for_output_settings, daemon=True).start()
     socketio.emit('state_updated', current_state_payload())
     return restarting
 
-def restart_ffmpeg_for_output_limits():
+def restart_ffmpeg_for_output_settings():
     # run_ffmpeg stops the running FFmpeg and relay first. The incoming
     # stream hasn't changed, so it isn't probed again.
     with process_lock:
         if not is_ffmpeg_running():
             return
-        print("Restarting FFmpeg for the new YouTube output limits", flush=True)
+        print("Restarting FFmpeg for the new YouTube output settings", flush=True)
         run_ffmpeg(probe=False)
     socketio.emit('state_updated', current_state_payload())
 
@@ -1236,16 +1250,21 @@ def current_state_payload():
     relay_running = is_relay_ffmpeg_running()
     payload['stream_quality'] = {
         'incoming': {'resolution': resolution_label(incoming_video_resolution), 'fps': incoming_video_frame_rate},
+        # What YouTube gets while the relay runs (live), otherwise what it
+        # would get if it started now: the incoming stream within the
+        # settings, or just the settings while there's no incoming stream.
         'outgoing': {
-            'resolution': resolution_label(incoming_video_resolution, youtube_max_height) if relay_running else None,
+            'live': relay_running,
+            'resolution': (resolution_label(incoming_video_resolution, youtube_max_height)
+                           if incoming_video_resolution else f'{youtube_max_height}p'),
             # The relay copies the video, so its frame rate is the incoming one.
-            'fps': incoming_video_frame_rate if relay_running else None,
+            'fps': incoming_video_frame_rate,
+            'bitrate_kbps': youtube_max_bitrate_kbps,
         },
-        'limits': {
+        'settings': {
             'resolution': f'{youtube_max_height}p',
             'bitrate_kbps': youtube_max_bitrate_kbps,
         },
-        'encoder_running': is_ffmpeg_running(),
     }
     return payload
 
@@ -2046,12 +2065,36 @@ def find_incoming_stream_path():
         path = min(ready, key=lambda name: ready[name].get('readyTime') or '')
     else:
         path = None
+    record_incoming_bytes(path, ready.get(path))
     if path != incoming_stream_path:
         print(f"Incoming stream path: {path}", flush=True)
         if len(ready) > 1:
             print(f"Ignoring other incoming stream paths: {', '.join(sorted(set(ready) - {path}))}", flush=True)
         incoming_stream_path = path
     return path
+
+def record_incoming_bytes(path, item):
+    # MediaMTX counts the bytes received on each path (inboundBytes;
+    # bytesReceived in older versions). A new path, or the count going back
+    # (the phone reconnecting), starts the readings again.
+    global incoming_byte_samples
+    received = (item or {}).get('inboundBytes', (item or {}).get('bytesReceived'))
+    if path != incoming_stream_path or not isinstance(received, int):
+        incoming_byte_samples = []
+    if not isinstance(received, int):
+        return
+    now = time.monotonic()
+    samples = [sample for sample in incoming_byte_samples
+               if now - sample[0] <= incoming_bitrate_window_seconds and sample[1] <= received]
+    samples.append((now, received))
+    incoming_byte_samples = samples
+
+def incoming_bitrate_kbps():
+    # Over the last few seconds; None without a stream or two readings.
+    samples = incoming_byte_samples
+    if len(samples) < 2 or samples[-1][0] <= samples[0][0]:
+        return None
+    return (samples[-1][1] - samples[0][1]) * 8 / (samples[-1][0] - samples[0][0]) / 1000
 
 def start_relay_ffmpeg():
     global relay_ffmpeg_process, relay_metrics_session_id
@@ -2364,11 +2407,11 @@ def current_auto_zoom_payload():
 
 def run_ffmpeg(probe=True):
     # probe=False reuses the incoming resolution from the last start, when
-    # only the YouTube output limits changed, which saves ~2 s of ffprobe.
+    # only the YouTube output settings changed, which saves ~2 s of ffprobe.
     global ffmpeg_process, ffmpeg_ready, sent_celebrate_y
     input_url = current_input_url()
     if not input_url:
-        # The stream went away (e.g. just before an output-limits restart);
+        # The stream went away (e.g. just before an output-settings restart);
         # monitor_stream starts FFmpeg again when one appears.
         return
     program_output_url = current_program_output_url()
@@ -3191,7 +3234,8 @@ def stream_metrics():
                 (cutoff,),
             ).fetchall()
     except sqlite3.Error as e:
-        return jsonify({'session_id': session_id, 'samples': [], 'error': str(e)}), 503
+        return jsonify({'session_id': session_id, 'samples': [], 'incoming_bitrate_kbps': incoming_bitrate_kbps(),
+                        'error': str(e)}), 503
 
     def sessions(progress_rows):
         # Each FFmpeg's out_time starts again from 0.
@@ -3243,6 +3287,7 @@ def stream_metrics():
         'session_id': session_id,
         'samples': samples,
         'cpu_samples': cpu_samples,
+        'incoming_bitrate_kbps': incoming_bitrate_kbps(),
         'health_samples': [{'timestamp': timestamp, 'status': status} for timestamp, status in health_rows],
         'cpu_per_video_second_thresholds': {
             'marginal': cpu_per_video_second_marginal,
@@ -3416,8 +3461,8 @@ def speedtest_start():
         return jsonify({'error': 'A speed test is already running'}), 409
     return jsonify(speedtest_payload()), 202
 
-@app.route('/api/stream/output-limits', methods=['POST'])
-def update_stream_output_limits():
+@app.route('/api/stream/output-settings', methods=['POST'])
+def update_stream_output_settings():
     # {"resolution": "720p", "bitrate_kbps": 3000}; a null or 0 bitrate is
     # uncapped. Lasts until the app restarts; the config isn't changed.
     data = request.get_json(silent=True) or {}
@@ -3431,7 +3476,7 @@ def update_stream_output_limits():
         max_bitrate_kbps = bitrate
     else:
         return jsonify({'error': 'bitrate_kbps must be a whole number of kbps, or empty for no cap'}), 400
-    restarted = set_youtube_output_limits(max_height, max_bitrate_kbps)
+    restarted = set_youtube_output_settings(max_height, max_bitrate_kbps)
     return jsonify({'restarted': restarted, 'stream_quality': current_state_payload()['stream_quality']})
 
 @app.route('/on_publish', methods=['GET', 'POST'])

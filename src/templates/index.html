@@ -577,32 +577,39 @@
 
         .audio-copy > .status-line,
         .audio-copy > .stream-quality,
-        .audio-copy > .output-limits,
         .audio-copy > .relay-metrics {
             grid-column: 1 / -1;
         }
 
-        .output-limits {
-            display: flex;
-            align-items: center;
-            gap: 16px;
-            margin-top: 4px;
-            font-size: 0.9rem;
-        }
-
-        .output-limits-values {
-            display: grid;
-            gap: 2px;
-            font-weight: 700;
-        }
-
-        .output-limits-values span {
-            font-weight: 400;
-            font-variant-numeric: tabular-nums;
-        }
-
         .output-limits-edit {
-            padding: 6px 14px;
+            padding: 4px 12px;
+        }
+
+        /* Live: what YouTube is getting. Not live: what it would get if the
+           stream started now. */
+        .stream-state {
+            display: inline-block;
+            margin-left: 6px;
+            padding: 1px 6px;
+            border: 1px solid rgba(31, 26, 23, 0.35);
+            border-radius: 999px;
+            font-size: 0.72rem;
+            font-weight: 800;
+            letter-spacing: 0.04em;
+            text-transform: uppercase;
+            vertical-align: middle;
+            color: rgba(31, 26, 23, 0.7);
+        }
+
+        .stream-state.is-live {
+            border-color: var(--red-b);
+            background: var(--red-b);
+            color: #fff;
+        }
+
+        .stream-quality tr.is-not-live td {
+            color: rgba(31, 26, 23, 0.6);
+            font-style: italic;
         }
 
         .output-limits-hint,
@@ -1640,6 +1647,8 @@
                                     <th scope="col">Quality</th>
                                     <th scope="col">Resolution</th>
                                     <th scope="col">FPS</th>
+                                    <th scope="col">Bitrate</th>
+                                    <td></td>
                                 </tr>
                             </thead>
                             <tbody>
@@ -1647,21 +1656,18 @@
                                     <th scope="row">Incoming</th>
                                     <td id="incoming-resolution">-</td>
                                     <td id="incoming-fps">-</td>
+                                    <td id="incoming-bitrate">-</td>
+                                    <td></td>
                                 </tr>
-                                <tr>
-                                    <th scope="row">Outgoing</th>
+                                <tr id="outgoing-quality" class="is-not-live">
+                                    <th scope="row">Outgoing <span id="outgoing-state" class="stream-state" title="Not streaming to YouTube: what it would get if the stream started now">Not live</span></th>
                                     <td id="outgoing-resolution">-</td>
                                     <td id="outgoing-fps">-</td>
+                                    <td id="outgoing-bitrate" title="The most the video may use; it uses less on simple pictures">-</td>
+                                    <td><button type="button" id="output-limits-edit" class="advanced-button output-limits-edit" aria-label="Change the YouTube output resolution and bitrate">Settings</button></td>
                                 </tr>
                             </tbody>
                         </table>
-                        <div class="output-limits" title="Caps on the video sent to YouTube">
-                            <div class="output-limits-values">
-                                <div>Max resolution: <span id="output-limits-resolution">-</span></div>
-                                <div>Max bitrate: <span id="output-limits-bitrate">-</span></div>
-                            </div>
-                            <button type="button" id="output-limits-edit" class="advanced-button output-limits-edit" aria-label="Change the YouTube output limits">Settings</button>
-                        </div>
                     </div>
                     <div class="youtube-actions">
                         <button type="button" id="create-stream-button" class="youtube-button">Create New Stream</button>
@@ -1807,11 +1813,11 @@
         <dialog id="output-limits-dialog" class="preview-settings-dialog" aria-labelledby="output-limits-title">
             <form id="output-limits-form" class="goal-entry-form" method="dialog">
                 <div class="preview-dialog-header">
-                    <h2 id="output-limits-title">YouTube output limits</h2>
+                    <h2 id="output-limits-title">YouTube output</h2>
                 </div>
                 <div class="goal-entry-row">
                     <label>
-                        Max resolution
+                        Resolution
                         <select id="output-max-resolution">
                             <option value="144p">144p</option>
                             <option value="240p">240p</option>
@@ -1822,7 +1828,7 @@
                         </select>
                     </label>
                     <label>
-                        Max bitrate (kbps)
+                        Bitrate cap (kbps)
                         <input id="output-max-bitrate" type="text" inputmode="numeric" pattern="[0-9]*" maxlength="6" placeholder="No cap" autocomplete="off" aria-describedby="output-limits-hint">
                     </label>
                 </div>
@@ -1838,9 +1844,15 @@
                     </thead>
                     <tbody id="output-limits-guide-body"></tbody>
                 </table>
-                <p id="output-limits-warning" class="output-limits-warning">
-                    Changing these while streaming restarts the encoder: the YouTube stream and the preview drop out for about 5 seconds, then resume.
+                <p class="output-limits-hint">
+                    Resolution is lowered to this, never raised above the incoming stream's. The bitrate cap is the most the video may use; it uses less on simple pictures.
+                </p>
+                <p class="output-limits-warning">
+                    Changing these while the phone is streaming restarts the encoder: the video (the preview, and YouTube if live) drops out for about 5 seconds, then resumes.
                     They last until the app restarts; the config file isn't changed.
+                </p>
+                <p id="output-limits-live-warning" class="output-limits-warning is-streaming" hidden>
+                    Live on YouTube now: if you change these, viewers will see the stream drop out for about 5 seconds.
                 </p>
                 <p class="output-limits-hint">
                     YouTube takes a while to switch to a new resolution: until it does, its player keeps offering the old quality options, with the new picture scaled to fit. Create New Stream switches at once, but gives the stream a new link.

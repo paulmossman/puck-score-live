@@ -56,7 +56,7 @@ sqlite3 -header -column data/<run>/stream-metrics.sqlite3 "
 - `app.py` finds `config/` and `data/` relative to itself (`repo_dir`), so it runs from any checkout.
 - Config is `config/$APP_CONFIG_FILE` (default `config.yml`), falling back to `config/default_config.yml`.
 - The overlay's text files (`overlay-*.txt`) and the celebrate audio buffer are in `/tmp`.
-- `docs/bitrate-table.md` is read at startup for the output limits dialog.
+- `docs/bitrate-table.md` is read at startup for the output settings dialog.
 - Fonts: DejaVu Sans (Bold), looked up in `~/Library/Fonts`, `/Library/Fonts` (macOS, from the `font-dejavu` cask), then `/usr/share/fonts/truetype/dejavu` and `/usr/share/fonts/TTF` (Linux).
 
 ## Ports

@@ -627,6 +627,7 @@ async function loadRelayMetrics() {
         relayMetricSamples = Array.isArray(data.samples) ? data.samples : [];
         cpuCostSamples = Array.isArray(data.cpu_samples) ? data.cpu_samples : [];
         relayHealthSamples = Array.isArray(data.health_samples) ? data.health_samples : [];
+        renderIncomingBitrate(data.incoming_bitrate_kbps);
         if (data.cpu_per_video_second_thresholds) {
             cpuCostThresholds = data.cpu_per_video_second_thresholds;
         }
@@ -1542,7 +1543,7 @@ async function postScoresheet(url, data) {
 // (see load_bitrate_guide in app.py).
 const bitrateGuide = JSON.parse(document.body.dataset.bitrateGuide || '[]');
 let outputLimits = null;
-let outputEncoderRunning = false;
+let outputLive = false;
 
 function renderStreamQuality(quality) {
     ['incoming', 'outgoing'].forEach((direction) => {
@@ -1550,8 +1551,29 @@ function renderStreamQuality(quality) {
         document.getElementById(`${direction}-resolution`).textContent = values.resolution || '-';
         document.getElementById(`${direction}-fps`).textContent = values.fps || '-';
     });
-    outputEncoderRunning = Boolean(quality.encoder_running);
-    renderOutputLimits(quality.limits);
+    // Outgoing: what YouTube gets while live, otherwise what it would get if
+    // the stream started now.
+    const outgoing = quality.outgoing || {};
+    const live = Boolean(outgoing.live);
+    document.getElementById('outgoing-quality').classList.toggle('is-not-live', !live);
+    const stateTag = document.getElementById('outgoing-state');
+    stateTag.textContent = live ? 'Live' : 'Not live';
+    stateTag.classList.toggle('is-live', live);
+    stateTag.title = live
+        ? 'Streaming to YouTube: what it is getting'
+        : 'Not streaming to YouTube: what it would get if the stream started now';
+    if (quality.outgoing) {
+        document.getElementById('outgoing-bitrate').textContent = outgoing.bitrate_kbps
+            ? `Max ${outgoing.bitrate_kbps} kbps` : 'No cap';
+    }
+    outputLive = live;
+    renderOutputLimits(quality.settings);
+}
+
+// From the metrics poll, not state updates: it changes all the time.
+function renderIncomingBitrate(kbps) {
+    document.getElementById('incoming-bitrate').textContent = typeof kbps === 'number' && Number.isFinite(kbps)
+        ? `${Math.round(kbps)} kbps` : '-';
 }
 
 function outputLimitsKey(limits) {
@@ -1559,15 +1581,11 @@ function outputLimitsKey(limits) {
 }
 
 function renderOutputLimits(limits) {
-    // Only the read-only summary follows state updates; the dialog's fields
+    // Only the table follows state updates; the dialog's fields
     // are filled when it opens, so an edit in progress isn't overwritten.
     if (limits) {
         outputLimits = limits;
     }
-    document.getElementById('output-limits-resolution').textContent = outputLimits ? outputLimits.resolution : '-';
-    document.getElementById('output-limits-bitrate').textContent = outputLimits
-        ? (outputLimits.bitrate_kbps ? `${outputLimits.bitrate_kbps} kbps` : 'No cap')
-        : '-';
     const dialog = document.getElementById('output-limits-dialog');
     if (dialog.open) {
         updateOutputLimitsForm();
@@ -1633,9 +1651,10 @@ function updateOutputLimitsForm() {
         row.classList.toggle('is-selected', row.dataset.resolution === form.resolution);
     });
     const changed = outputLimits !== null && outputLimitsKey(form) !== outputLimitsKey(outputLimits);
-    // The interruption only happens if the encoder is running.
-    document.getElementById('output-limits-warning').classList.toggle('is-streaming', outputEncoderRunning && changed);
-    document.getElementById('output-limits-ok').disabled = !form.valid;
+    // Viewers would see the interruption.
+    document.getElementById('output-limits-live-warning').hidden = !outputLive;
+    // Cancel closes it without a change.
+    document.getElementById('output-limits-ok').disabled = !form.valid || !changed;
 }
 
 async function applyOutputLimits(event) {
@@ -1654,7 +1673,7 @@ async function applyOutputLimits(event) {
     button.disabled = true;
     error.textContent = '';
     try {
-        const response = await fetch('/api/stream/output-limits', {
+        const response = await fetch('/api/stream/output-settings', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ resolution: form.resolution, bitrate_kbps: form.bitrate_kbps }),

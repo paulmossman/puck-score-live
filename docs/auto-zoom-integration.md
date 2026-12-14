@@ -285,7 +285,7 @@ Check, with `ops sample-stream <file>` and the delay at 3 s:
 4. **Send only changes.** `write_commands()` in `render.py` skips repeats.
    Send at most 10 commands a second, and only when the pixel box changes.
 5. **Restarts.** Reset `AutoZoom` and `LookAhead` whenever the overlay
-   FFmpeg restarts: a new stream path, new output limits, or the stream
+   FFmpeg restarts: a new stream path, new output settings, or the stream
    dropping out.
 
 Check: stream a recording that has an offline render
