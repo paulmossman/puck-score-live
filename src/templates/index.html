@@ -1232,7 +1232,8 @@
             flex: 1 1 auto;
         }
 
-        .auto-zoom-controls {
+        .auto-zoom-controls,
+        .record-controls {
             grid-column: 1 / -1;
         }
 
@@ -1250,6 +1251,9 @@
             text-align: right;
             font-size: 0.85rem;
             opacity: 0.8;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
         }
 
         .auto-zoom-status.is-warning {
@@ -1523,6 +1527,15 @@
                                 <input type="checkbox" id="auto-zoom">
                             </label>
                             <span id="auto-zoom-status" class="auto-zoom-status"></span>
+                        </div>
+                    </div>
+                    <div class="field-block record-controls">
+                        <div class="field-label">Record Incoming</div>
+                        <div class="option-row auto-zoom-row">
+                            <label class="option-main" for="record-incoming" title="Record the incoming stream, as the phone sends it (no overlay), to a .mov file in this run's data directory. Starts a new file whenever the stream starts.">
+                                <input type="checkbox" id="record-incoming">
+                            </label>
+                            <span id="record-status" class="auto-zoom-status"></span>
                         </div>
                     </div>
                     </div>

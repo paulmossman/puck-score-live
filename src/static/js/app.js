@@ -1246,6 +1246,51 @@ function renderState(state) {
     muteToggleButton.textContent = isMuted ? 'Un-mute' : 'Mute';
     muteToggleButton.classList.toggle('is-hidden', Boolean(state.mute_on_stop));
     renderAutoZoom(state);
+    renderRecording(state);
+}
+
+function formatBytes(bytes) {
+    if (bytes == null) {
+        return '';
+    }
+    if (bytes >= 1e9) {
+        return `${(bytes / 1e9).toFixed(1)} GB`;
+    }
+    return `${Math.round(bytes / 1e6)} MB`;
+}
+
+function formatDuration(seconds) {
+    const total = Math.floor(seconds || 0);
+    const hours = Math.floor(total / 3600);
+    const minutes = Math.floor((total % 3600) / 60);
+    const secs = String(total % 60).padStart(2, '0');
+    return hours ? `${hours}:${String(minutes).padStart(2, '0')}:${secs}` : `${minutes}:${secs}`;
+}
+
+function renderRecording(state) {
+    const recording = state.recording || {};
+    const checkbox = document.getElementById('record-incoming');
+    const status = document.getElementById('record-status');
+    checkbox.checked = Boolean(state.record_incoming);
+    // Size and length are as of the last state update.
+    const details = recording.file
+        ? `${recording.file} (${[formatDuration(recording.seconds), formatBytes(recording.size_bytes)].filter(Boolean).join(', ')})`
+        : '';
+    let text;
+    let warning = false;
+    if (recording.recording) {
+        text = `Recording ${details}`;
+    } else if (state.record_incoming && recording.error) {
+        text = `Stopped: ${recording.error}`;
+        warning = true;
+    } else if (state.record_incoming) {
+        text = state.incoming_stream_ready ? 'Starting...' : 'Waiting for the stream';
+    } else {
+        text = recording.file ? `Off. Last: ${details}` : 'Off';
+    }
+    status.textContent = text;
+    status.title = text;
+    status.classList.toggle('is-warning', warning);
 }
 
 function renderAutoZoom(state) {
@@ -2117,6 +2162,22 @@ document.getElementById('mute-on-stop').addEventListener('change', submitOverlay
 // after it turned itself off.
 document.getElementById('auto-zoom').addEventListener('change', (event) => {
     postState({ auto_zoom_active: event.target.checked });
+});
+// Also posted on its own, like auto-zoom. Turning it off has to be confirmed,
+// like stopping the YouTube stream, so a stray click doesn't stop a recording.
+document.getElementById('record-incoming').addEventListener('change', (event) => {
+    const checkbox = event.target;
+    if (!checkbox.checked) {
+        const recording = (latestState && latestState.recording) || {};
+        const question = recording.recording
+            ? `Stop recording the incoming stream? ${recording.file} will end here, and recording won't start again until you turn it back on.`
+            : "Turn off recording? The incoming stream won't be recorded when it starts.";
+        if (!window.confirm(question)) {
+            checkbox.checked = true;
+            return;
+        }
+    }
+    postState({ record_incoming: checkbox.checked });
 });
 document.getElementById('message-text').addEventListener('blur', submitOverlayUpdate);
 ['message-show', 'message-bold', 'message-centered', 'message-background'].forEach((id) => {

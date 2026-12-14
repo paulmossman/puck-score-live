@@ -27,6 +27,7 @@ from penalties import PenaltyStateMachine, PenaltyType, Team
 from scoresheets import GoalOverrides, GameNotStarted, GoalChangeKind, ManualGoals, ScoresheetError, is_mock_game, open_feed, player_text
 from goal_captions import Teams
 from upload_speed_test import AlreadyRunning, UnknownServer, UploadSpeedTest
+from recorder import IncomingRecorder, is_hevc
 from autozoom import live as autozoom_live
 from cpu_metrics import CpuSampler, battery, cpu_per_video_second_by_source, relay_rates, system_load, thermal_pressure
 
@@ -140,6 +141,9 @@ state = {
     # Whether auto-zoom is turned on (the UI checkbox), from the phase config.
     # It only zooms if it's also available (auto_zoom_status).
     'auto_zoom_active': phase_auto_zoom(initial_phase_name),
+    # Whether to record the incoming stream (the UI checkbox), from
+    # record_incoming in the config. Records whenever there's a stream.
+    'record_incoming': config.get('record_incoming', False) is True,
     'incoming_audio_db': None,
     'incoming_audio_label': 'Waiting for stream',
     'incoming_audio_active': False,
@@ -256,6 +260,9 @@ last_stream_ready_state = None
 # The MediaMTX path the incoming stream is published to, found by
 # find_incoming_stream_path(); None when nothing is publishing.
 incoming_stream_path = None
+# MediaMTX's codec names for the incoming stream's tracks, such as
+# ["H264", "MPEG-4 Audio"].
+incoming_stream_tracks = []
 audio_control_target = 'volume@audio_gain'
 # A goal for a team with Celebrate on plays this file into the program audio.
 # It's looked for at each goal, so it can be added or changed at any time.
@@ -302,6 +309,7 @@ session_data_dir = os.getenv('APP_SESSION_DATA_DIR') or os.path.join(
 google_token_path = os.path.join(repo_dir, 'data', 'youtube-oauth-token.json')
 runtime_youtube_destination_path = os.path.join(session_data_dir, 'youtube-active-destination.json')
 metrics_database_path = os.path.join(session_data_dir, 'stream-metrics.sqlite3')
+recordings_dir = os.path.join(session_data_dir, 'recordings')
 cpu_metrics_interval_seconds = 10
 # Thermal pressure is read less often than the CPU: it changes slowly. The
 # CPU rows in between have none.
@@ -723,6 +731,20 @@ def initialize_metrics_database():
                 if column not in cpu_columns:
                     connection.execute(f'ALTER TABLE cpu_metrics ADD COLUMN {column} {column_type}')
             connection.execute('CREATE INDEX IF NOT EXISTS cpu_metrics_time ON cpu_metrics(timestamp)')
+            # The incoming stream's recordings (recorder.py). started_at is
+            # the wall-clock time of the file's time 0, so anything else
+            # stored with a timestamp can be found in the video at
+            # timestamp - started_at seconds.
+            connection.execute('''
+                CREATE TABLE IF NOT EXISTS recordings (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    path TEXT NOT NULL UNIQUE,
+                    started_at REAL,
+                    ended_at REAL,
+                    seconds REAL,
+                    error TEXT
+                )
+            ''')
         metrics_database_initialized = True
 
 def store_relay_metric(session_id, progress, previous_sample):
@@ -1247,6 +1269,7 @@ def current_state_payload():
     ]
     payload['phase_has_duration'] = phase_has_duration(state['phase'])
     payload['auto_zoom'] = current_auto_zoom_payload()
+    payload['recording'] = incoming_recorder.status()
     payload['scoresheet'] = current_scoresheet_payload()
     relay_running = is_relay_ffmpeg_running()
     payload['stream_quality'] = {
@@ -2047,7 +2070,7 @@ def find_incoming_stream_path():
     # of the app's own outputs. With more than one, the one already in use
     # stays; otherwise the first to start publishing. Sets and returns
     # incoming_stream_path.
-    global incoming_stream_path
+    global incoming_stream_path, incoming_stream_tracks
     try:
         with urllib.request.urlopen(mediamtx_api_url, timeout=2) as response:
             items = json.load(response).get('items') or []
@@ -2072,6 +2095,7 @@ def find_incoming_stream_path():
         if len(ready) > 1:
             print(f"Ignoring other incoming stream paths: {', '.join(sorted(set(ready) - {path}))}", flush=True)
         incoming_stream_path = path
+    incoming_stream_tracks = (ready[path].get('tracks') or []) if path else []
     return path
 
 def record_incoming_bytes(path, item):
@@ -2530,6 +2554,7 @@ def monitor_stream():
                 state['incoming_stream_ready'] = ready
             socketio.emit('state_updated', current_state_payload())
             last_ready = ready
+        sync_recorder(ready)
         with process_lock:
             running = is_ffmpeg_running()
             if ready and running and incoming_stream_path != ffmpeg_input_path:
@@ -2548,6 +2573,55 @@ def monitor_stream():
             if is_ffmpeg_running():
                 start_auto_zoom_analysis()
         time.sleep(stream_monitor_interval_seconds)
+
+def store_recording(recording):
+    # Called from the recorder's threads as the recording starts, its start
+    # time is refined, and it ends.
+    try:
+        initialize_metrics_database()
+        with sqlite3.connect(metrics_database_path, timeout=5) as connection:
+            connection.execute(
+                '''INSERT INTO recordings (path, started_at, ended_at, seconds, error) VALUES (?, ?, ?, ?, ?)
+                   ON CONFLICT(path) DO UPDATE SET started_at = excluded.started_at, ended_at = excluded.ended_at,
+                   seconds = excluded.seconds, error = excluded.error''',
+                (os.path.relpath(recording.path, session_data_dir), recording.started_at, recording.ended_at,
+                 recording.seconds, recording.error),
+            )
+    except sqlite3.Error as e:
+        print(f"Could not store the recording's details: {e}", flush=True)
+
+def recording_changed(recording):
+    store_recording(recording)
+    socketio.emit('state_updated', current_state_payload())
+
+incoming_recorder = IncomingRecorder(
+    recordings_dir,
+    log=lambda message: print(message, flush=True),
+    on_started=recording_changed,
+    on_updated=store_recording,
+    on_finished=recording_changed,
+)
+
+recording_status_interval_seconds = 10
+recording_status_sent_at = 0.0
+
+def sync_recorder(stream_ready):
+    global recording_status_sent_at
+    # Records while there's an incoming stream and Record is on; a stream on
+    # a new path is a new file. If FFmpeg stops by itself, the next call
+    # starts a new file (at most every few seconds).
+    input_url = current_input_url() if stream_ready else None
+    wanted = bool(state['record_incoming']) and input_url is not None
+    changed = False
+    if incoming_recorder.running() and (not wanted or incoming_recorder.input_url() != input_url):
+        incoming_recorder.stop()
+        changed = True
+    if wanted and not incoming_recorder.running():
+        changed = incoming_recorder.start(input_url, hevc=is_hevc(incoming_stream_tracks)) is not None or changed
+    # While recording, also every so often, for the UI's size and length.
+    if changed or (incoming_recorder.running() and time.monotonic() - recording_status_sent_at >= recording_status_interval_seconds):
+        recording_status_sent_at = time.monotonic()
+        socketio.emit('state_updated', current_state_payload())
 
 def scoresheet_side_teams():
     return goal_teams.side_teams(scoresheet['goals'], state['left_team'], state['right_team'])
@@ -2870,6 +2944,8 @@ def apply_overlay_update(data):
                 data['period_summary_period'] = None
         if 'clock_mode' in data and data['clock_mode'] not in ('stop_time', 'run_time'):
             data['clock_mode'] = 'stop_time'
+        if 'record_incoming' in data:
+            data['record_incoming'] = bool(data['record_incoming'])
         if 'auto_zoom_active' in data:
             data['auto_zoom_active'] = bool(data['auto_zoom_active'])
             if data['auto_zoom_active']:
@@ -3009,7 +3085,7 @@ def update_state():
     data = request.get_json(silent=True) or request.form.to_dict()
     if 'mute' in data and not isinstance(data['mute'], bool):
         data['mute'] = str(data['mute']).lower() in ('1', 'true', 'yes', 'on')
-    for key in ('left_pp', 'left_en', 'right_pp', 'right_en', 'mute_on_stop', 'message_show', 'message_bold', 'message_centered', 'message_background', 'goal_auto_show', 'left_celebrate', 'right_celebrate', 'auto_zoom_active'):
+    for key in ('left_pp', 'left_en', 'right_pp', 'right_en', 'mute_on_stop', 'message_show', 'message_bold', 'message_centered', 'message_background', 'goal_auto_show', 'left_celebrate', 'right_celebrate', 'auto_zoom_active', 'record_incoming'):
         if key in data and not isinstance(data[key], bool):
             data[key] = str(data[key]).lower() in ('1', 'true', 'yes', 'on')
     if 'clock_running' in data and not isinstance(data['clock_running'], bool):
