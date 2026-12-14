@@ -1608,6 +1608,12 @@ function renderStreamQuality(quality) {
         ? 'Streaming to YouTube: what it is getting'
         : 'Not streaming to YouTube: what it would get if the stream started now';
     if (quality.outgoing) {
+        // With no incoming stream it's only the setting: a lower-resolution
+        // stream would be sent as it is, so the setting is the most it can be.
+        const incomingResolution = (quality.incoming || {}).resolution;
+        if (outgoing.resolution && !incomingResolution) {
+            document.getElementById('outgoing-resolution').textContent = `Up to ${outgoing.resolution}`;
+        }
         document.getElementById('outgoing-bitrate').textContent = outgoing.bitrate_kbps
             ? `Max ${outgoing.bitrate_kbps} kbps` : 'No cap';
     }
