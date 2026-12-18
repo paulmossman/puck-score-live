@@ -92,6 +92,7 @@ Before clicking `Create New Stream`, verify:
 - Forwards to YouTube livestream
 - Local browser preview through MediaMTX, including low-latency WebRTC audio
 - Auto-zoom (optional): crops the picture to follow the play, using a player detector (see `auto_zoom` below)
+- Game event log: play starting and stopping, phases, score changes and penalties, in `game-events.csv` in the run's data directory. Each has the phase, the clock and, while the incoming stream is being recorded, its time in that recording. It opens in Numbers or Excel; on Windows, it isn't updated while Excel has it open
 
 ## How It Works
 

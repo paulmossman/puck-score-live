@@ -28,6 +28,7 @@ from scoresheets import GoalOverrides, GameNotStarted, GoalChangeKind, ManualGoa
 from goal_captions import Teams
 from upload_speed_test import AlreadyRunning, UnknownServer, UploadSpeedTest
 from recorder import IncomingRecorder, is_hevc
+from game_events import EventLog, GameSnapshot, PenaltySnapshot
 from autozoom import live as autozoom_live
 from cpu_metrics import CpuSampler, battery, cpu_per_video_second_by_source, relay_rates, system_load, thermal_pressure
 
@@ -310,6 +311,7 @@ google_token_path = os.path.join(repo_dir, 'data', 'youtube-oauth-token.json')
 runtime_youtube_destination_path = os.path.join(session_data_dir, 'youtube-active-destination.json')
 metrics_database_path = os.path.join(session_data_dir, 'stream-metrics.sqlite3')
 recordings_dir = os.path.join(session_data_dir, 'recordings')
+game_events_csv_path = os.path.join(session_data_dir, 'game-events.csv')
 cpu_metrics_interval_seconds = 10
 # Thermal pressure is read less often than the CPU: it changes slowly. The
 # CPU rows in between have none.
@@ -1543,6 +1545,7 @@ def tick_game_clock():
                 continue
             if remaining_seconds <= 0:
                 state['clock_running'] = False
+                log_game_events()
                 next_phase = next_phase_name() if phase_has_duration(state['phase']) else None
                 if next_phase:
                     apply_phase_defaults(next_phase)
@@ -1555,12 +1558,15 @@ def tick_game_clock():
                 penalty_game.advance(1)
                 if parse_clock(state['time']) == 0:
                     state['clock_running'] = False
+                    # Play stopped at 0:00, before the next phase's time is set.
+                    log_game_events()
                     next_phase = next_phase_name() if phase_has_duration(state['phase']) else None
                     if next_phase:
                         apply_phase_defaults(next_phase)
                     elif state['clock_mode'] == 'stop_time' and state['mute_on_stop']:
                         mute_on_stop()
                 updated_state = current_state_payload()
+            log_game_events()
             sync_mute_state(previous_mute)
         write_overlay_text()
         socketio.emit('state_updated', current_state_payload())
@@ -2593,17 +2599,54 @@ def store_recording(recording):
     except sqlite3.Error as e:
         print(f"Could not store the recording's details: {e}", flush=True)
 
+def recording_start_refined(recording):
+    store_recording(recording)
+    event_log.refresh()
+
 def recording_changed(recording):
     store_recording(recording)
+    event_log.refresh()
     socketio.emit('state_updated', current_state_payload())
 
 incoming_recorder = IncomingRecorder(
     recordings_dir,
     log=lambda message: print(message, flush=True),
     on_started=recording_changed,
-    on_updated=store_recording,
+    on_updated=recording_start_refined,
     on_finished=recording_changed,
 )
+
+event_log = EventLog(
+    metrics_database_path,
+    game_events_csv_path,
+    prepare_database=initialize_metrics_database,
+    log=lambda message: print(message, flush=True),
+)
+
+def current_recording_path():
+    # As in the recordings table: relative to the run's data directory.
+    path = incoming_recorder.path()
+    return os.path.relpath(path, session_data_dir) if path else None
+
+def game_snapshot():
+    sides = {Team.HOME: 'left', Team.AWAY: 'right'}
+    return GameSnapshot(
+        phase=state['phase'],
+        clock=state['time'] if phase_has_duration(state['phase']) else '',
+        running=bool(state['clock_running']),
+        teams={side: overlay_team_name(side) for side in ('left', 'right')},
+        scores={side: int(normalize_score_value(state[f'{side}_score'])) for side in ('left', 'right')},
+        strength=penalty_game.strength,
+        penalties={
+            penalty.id: PenaltySnapshot(sides[penalty.team], penalty.kind.value, penalty.status.value, penalty.remaining_seconds)
+            for penalty in penalty_game.penalties
+        },
+    )
+
+def log_game_events(reason=''):
+    # Call with state_lock held, after anything that changes the phase, clock,
+    # score or penalties: what changed since the last call is logged.
+    event_log.observe(game_snapshot(), reason, current_recording_path())
 
 recording_status_interval_seconds = 10
 recording_status_sent_at = 0.0
@@ -2992,6 +3035,7 @@ def apply_overlay_update(data):
         # Stop on; also an explicit mute or un-mute replaces it.
         if 'mute' in data or phase_changed or not mute_on_stop_applies():
             cancel_mute_on_stop()
+        log_game_events()
         updated_state = current_state_payload()
     print("Updating overlay with data:", data, flush=True)
     sync_auto_zoom_sender()
@@ -3107,6 +3151,7 @@ def add_penalty():
             raise ValueError('player is required')
         with state_lock:
             penalty_game.assess_penalty(team, player, kind)
+            log_game_events()
             updated_state = current_state_payload()
     except (TypeError, ValueError) as error:
         return jsonify({'error': str(error)}), 400
@@ -3135,6 +3180,7 @@ def update_penalty(penalty_id):
                 return jsonify({'error': str(error)}), 400
         if penalty is None:
             return jsonify({'error': 'active penalty not found'}), 404
+        log_game_events('penalty edit')
         updated_state = current_state_payload()
     write_overlay_text()
     socketio.emit('state_updated', updated_state)
@@ -3152,6 +3198,7 @@ def record_goal(team):
         side = 'left' if scoring_team is Team.HOME else 'right'
         manual_goal_defaults[side] = goal_entry_defaults(side)
         penalty_game.record_goal(scoring_team)
+        log_game_events('goal')
         celebrating_team = (state[f'{side}_team'] or side.capitalize()) if state[f'{side}_celebrate'] else None
         # The goal should reach the scoresheet soon, so check it often.
         scoresheet['fast_poll_until'] = time.monotonic() + scoresheet_new_goal_fast_seconds
@@ -3598,6 +3645,7 @@ if __name__ == '__main__':
     ensure_session_data_dir()
     print(f"Data directory: {session_data_dir}", flush=True)
     load_runtime_youtube_destination()
+    event_log.start(game_snapshot())
     write_overlay_text()
     check_auto_zoom_support()
     start_loading_auto_zoom_model()

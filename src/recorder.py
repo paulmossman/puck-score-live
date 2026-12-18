@@ -139,6 +139,12 @@ class IncomingRecorder:
             running = self.process is not None and self.process.poll() is None
             return self.process.pid if running else None
 
+    def path(self):
+        # The file being recorded, or None when not recording.
+        with self.lock:
+            running = self.process is not None and self.process.poll() is None
+            return self.recording.path if running else None
+
     def input_url(self):
         with self.lock:
             return self.recording.input_url if self.recording else None
