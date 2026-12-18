@@ -289,16 +289,17 @@ google_oauth_scopes = [
     'https://www.googleapis.com/auth/youtube.force-ssl',
 ]
 google_oauth_state_key = 'youtube_oauth_state'
-# Everything the app writes goes in this run's data directory,
-# data/<YYYY-MM-DD>-<config file name>/, chosen at start and kept afterwards.
-# Restarting with the same config on the same day reuses it as-is, YouTube
-# sign-in included. The launcher chooses it (session_data_dir() in
+# Everything the app writes, except the YouTube sign-in, goes in this run's
+# data directory, data/<YYYY-MM-DD>-<config file name>/, chosen at start and
+# kept afterwards. Restarting with the same config on the same day reuses it
+# as-is. The launcher chooses it (session_data_dir() in
 # launcher.py), so the directory it prints is the one used here.
 session_data_dir = os.getenv('APP_SESSION_DATA_DIR') or os.path.join(
     repo_dir, 'data',
     f"{time.strftime('%Y-%m-%d')}-{os.path.splitext(os.path.basename(config_filename))[0]}",
 )
-google_token_path = os.path.join(session_data_dir, 'youtube-oauth-token.json')
+# The YouTube sign-in is in data/ itself, so every day and config shares it.
+google_token_path = os.path.join(repo_dir, 'data', 'youtube-oauth-token.json')
 runtime_youtube_destination_path = os.path.join(session_data_dir, 'youtube-active-destination.json')
 metrics_database_path = os.path.join(session_data_dir, 'stream-metrics.sqlite3')
 cpu_metrics_interval_seconds = 10
@@ -1713,7 +1714,7 @@ def load_google_credentials():
     return credentials
 
 def save_google_credentials(credentials):
-    ensure_session_data_dir()
+    os.makedirs(os.path.dirname(google_token_path), exist_ok=True)
     with open(google_token_path, 'w', encoding='utf-8') as f:
         f.write(credentials.to_json())
 

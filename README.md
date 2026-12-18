@@ -72,7 +72,7 @@ Create New Stream - each time
 - A broadcast made by `Create New Stream` goes live when the stream arrives, but doesn't end when the stream stops, so the phone can reconnect or the app restart without ending it. End it with the `Stop Stream Page` link (`/youtube-stop`).
 - The callback URL must match exactly: `http://localhost:5001/api/youtube/oauth/callback`
 - If Google shows `redirect_uri_mismatch`, the redirect URI in Google Cloud does not exactly match the one above.
-- Everything the app writes goes in the run's data directory, `data/<YYYY-MM-DD>-<config file name>/`, and the app never writes to `config/config.yml`. That includes the OAuth token (`youtube-oauth-token.json`) and the created broadcast's stream key and ingest URL (`youtube-active-destination.json`). So a restart with the same config on the same day keeps the sign-in and the broadcast, but a new day or another config file needs a new sign-in, and starts without the broadcast.
+- The OAuth token (`youtube-oauth-token.json`) is kept in `data/` itself, so the sign-in carries over from day to day and between config files. Everything else the app writes goes in the run's data directory, `data/<YYYY-MM-DD>-<config file name>/`, including the created broadcast's stream key and ingest URL (`youtube-active-destination.json`), and the app never writes to `config/config.yml`. So a restart with the same config on the same day keeps the broadcast, but a new day or another config file starts without it.
 
 ## Quick Checklist
 
