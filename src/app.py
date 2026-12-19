@@ -701,9 +701,14 @@ def initialize_metrics_database():
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     timestamp REAL NOT NULL,
                     broadcast_id TEXT,
-                    status TEXT NOT NULL
+                    status TEXT NOT NULL,
+                    issues TEXT
                 )
             ''')
+            # Added later; a run's existing database gets it too.
+            health_columns = {row[1] for row in connection.execute('PRAGMA table_info(youtube_health)')}
+            if 'issues' not in health_columns:
+                connection.execute('ALTER TABLE youtube_health ADD COLUMN issues TEXT')
             connection.execute('CREATE INDEX IF NOT EXISTS youtube_health_time ON youtube_health(timestamp)')
             # CPU use, every cpu_metrics_interval_seconds (cpu_metrics.py).
             connection.execute('''
@@ -3435,13 +3440,18 @@ def store_youtube_health(destination):
         if now - youtube_health_recorded_at < youtube_health_min_interval_seconds:
             return
         youtube_health_recorded_at = now
-    status = ((destination.get('stream_status') or {}).get('healthStatus') or {}).get('status') or 'noData'
+    health = (destination.get('stream_status') or {}).get('healthStatus') or {}
+    status = health.get('status') or 'noData'
+    # What YouTube says is wrong, as JSON: [{type, severity, reason,
+    # description}]. NULL when it lists nothing, as it does when all is well.
+    issues = health.get('configurationIssues')
+    issues = json.dumps(issues) if issues else None
     try:
         initialize_metrics_database()
         with sqlite3.connect(metrics_database_path, timeout=5) as connection:
             connection.execute(
-                'INSERT INTO youtube_health (timestamp, broadcast_id, status) VALUES (?, ?, ?)',
-                (now, destination.get('broadcast_id'), status),
+                'INSERT INTO youtube_health (timestamp, broadcast_id, status, issues) VALUES (?, ?, ?, ?)',
+                (now, destination.get('broadcast_id'), status, issues),
             )
     except sqlite3.Error as e:
         print(f"Could not store YouTube health: {e}", flush=True)
