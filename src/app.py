@@ -3447,8 +3447,11 @@ def store_youtube_health(destination):
     status = health.get('status') or 'noData'
     # What YouTube says is wrong, as JSON: [{type, severity, reason,
     # description}]. NULL when it lists nothing, as it does when all is well.
-    issues = health.get('configurationIssues')
-    issues = json.dumps(issues) if issues else None
+    # It can list the same message more than once; only the first is kept.
+    issues = {}
+    for issue in health.get('configurationIssues') or []:
+        issues.setdefault((issue.get('severity'), issue.get('description') or issue.get('reason')), issue)
+    issues = json.dumps(list(issues.values())) if issues else None
     try:
         initialize_metrics_database()
         with sqlite3.connect(metrics_database_path, timeout=5) as connection:

@@ -297,10 +297,12 @@ function youtubeStreamHealthText(activeDestination) {
 }
 
 function healthIssueTexts(issues) {
-    // YouTube's messages, such as "warning: ...".
-    return (Array.isArray(issues) ? issues : [])
+    // YouTube's messages, such as "warning: ...". It can list the same one
+    // more than once, so each is only shown once.
+    const texts = (Array.isArray(issues) ? issues : [])
         .filter((issue) => issue.description || issue.reason)
         .map((issue) => `${issue.severity ? `${issue.severity}: ` : ''}${issue.description || issue.reason}`);
+    return [...new Set(texts)];
 }
 
 function healthSampleAt(x) {
