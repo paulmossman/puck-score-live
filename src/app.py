@@ -3346,7 +3346,7 @@ def stream_metrics():
                 (cutoff,),
             ).fetchall()
             health_rows = connection.execute(
-                '''SELECT timestamp, status FROM youtube_health
+                '''SELECT timestamp, status, issues FROM youtube_health
                    WHERE timestamp >= ? ORDER BY timestamp''',
                 (cutoff,),
             ).fetchall()
@@ -3420,7 +3420,10 @@ def stream_metrics():
         'samples': samples,
         'cpu_samples': cpu_samples,
         'incoming_bitrate_kbps': incoming_bitrate_kbps(),
-        'health_samples': [{'timestamp': timestamp, 'status': status} for timestamp, status in health_rows],
+        'health_samples': [
+            {'timestamp': timestamp, 'status': status, 'issues': json.loads(issues) if issues else []}
+            for timestamp, status, issues in health_rows
+        ],
         'cpu_per_video_second_thresholds': {
             'marginal': cpu_per_video_second_marginal,
             'bad': cpu_per_video_second_bad,

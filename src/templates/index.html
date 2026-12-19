@@ -1046,6 +1046,22 @@
             padding-bottom: 36px;
         }
 
+        .health-tooltip {
+            position: absolute;
+            z-index: 5;
+            max-width: min(280px, 100%);
+            padding: 6px 9px;
+            border-radius: 8px;
+            background: rgba(31, 26, 23, 0.94);
+            color: #fff;
+            font-size: 12px;
+            font-weight: 600;
+            line-height: 1.35;
+            white-space: pre-line;
+            overflow-wrap: anywhere;
+            pointer-events: none;
+        }
+
         .relay-metrics-window input {
             width: 42px;
             min-width: 0;
@@ -1643,6 +1659,7 @@
                         <section id="relay-metrics" class="relay-metrics is-hidden" aria-label="YouTube relay metrics">
                             <div class="relay-metrics-chart-wrap">
                                 <canvas id="relay-metrics-chart" role="img" aria-label="Relay output, overall stream health, relay rate, encode CPU per video second, and thermal pressure over the last 15 minutes"></canvas>
+                                <div id="health-tooltip" class="health-tooltip" role="tooltip" hidden></div>
                                 <div id="relay-metrics-sample-time" class="relay-metrics-sample-time" aria-hidden="true"></div>
                                 <div class="relay-metrics-controls">
                                     <label class="relay-metrics-window" for="relay-metrics-window">

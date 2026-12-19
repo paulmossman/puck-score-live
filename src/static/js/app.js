@@ -11,6 +11,14 @@ let cpuCostSamples = [];
 let cpuCostThresholds = { marginal: 220, bad: 250 };
 const cpuCostColors = { good: '#2e7d32', marginal: '#d9a400', bad: '#c62828' };
 let relayHealthSamples = [];
+// Where the chart last drew the stream health row, in the canvas's CSS pixels.
+let healthRowArea = null;
+const healthLabels = {
+    good: 'Good',
+    ok: 'OK',
+    bad: 'Bad',
+    noData: 'Health data unavailable'
+};
 const youtubeCreatePendingKey = 'youtube-create-pending';
 const relayMetricsPollIntervalMs = 5000;
 const metricsTicksPerYouTubeStatusPoll = 6;
@@ -264,12 +272,6 @@ function youtubeStreamHealthText(activeDestination) {
         ready: 'Ready'
     };
     const healthStatus = streamStatus.healthStatus || {};
-    const healthLabels = {
-        good: 'Good',
-        ok: 'OK',
-        bad: 'Bad',
-        noData: 'Health data unavailable'
-    };
     const details = [];
     if (streamStatus.streamStatus) {
         details.push(`Input: ${inputStatusLabels[streamStatus.streamStatus] || streamStatus.streamStatus}`);
@@ -289,18 +291,67 @@ function youtubeStreamHealthText(activeDestination) {
         details.push(`Health updated: ${formattedUpdatedAt}`);
     }
 
-    const issues = Array.isArray(healthStatus.configurationIssues)
-        ? healthStatus.configurationIssues
-        : [];
-    issues.forEach((issue) => {
-        const severity = issue.severity ? `${issue.severity}: ` : '';
-        const description = issue.description || issue.reason;
-        if (description) {
-            details.push(`${severity}${description}`);
-        }
-    });
+    details.push(...healthIssueTexts(healthStatus.configurationIssues));
 
     return details.join('\n');
+}
+
+function healthIssueTexts(issues) {
+    // YouTube's messages, such as "warning: ...".
+    return (Array.isArray(issues) ? issues : [])
+        .filter((issue) => issue.description || issue.reason)
+        .map((issue) => `${issue.severity ? `${issue.severity}: ` : ''}${issue.description || issue.reason}`);
+}
+
+function healthSampleAt(x) {
+    // The health sample to describe at x. Where samples are so close that they
+    // can't be pointed at separately, one that isn't good comes first.
+    const { left, width, start, seconds } = healthRowArea;
+    const near = relayHealthSamples
+        .filter((sample) => sample.timestamp >= start && sample.timestamp <= start + seconds)
+        .map((sample) => ({
+            sample,
+            distance: Math.abs(left + ((sample.timestamp - start) / seconds * width) - x)
+        }))
+        .filter(({ distance }) => distance <= 10)
+        .sort((a, b) => a.distance - b.distance);
+    const problem = near.find(({ sample, distance }) => distance <= 3 && sample.status !== 'good');
+    const match = problem || near[0];
+    return match ? match.sample : null;
+}
+
+function showHealthTooltip(event) {
+    const tooltip = document.getElementById('health-tooltip');
+    if (!tooltip) {
+        return;
+    }
+    const canvas = document.getElementById('relay-metrics-chart');
+    // The pointer's position is scaled by the body's CSS zoom; the chart's isn't.
+    const bounds = canvas.getBoundingClientRect();
+    const scale = canvas.clientWidth / bounds.width;
+    const x = (event.clientX - bounds.left) * scale;
+    const y = (event.clientY - bounds.top) * scale;
+    const sample = healthRowArea && Math.abs(y - healthRowArea.y) <= 12 ? healthSampleAt(x) : null;
+    tooltip.hidden = !sample;
+    if (!sample) {
+        return;
+    }
+    const time = new Intl.DateTimeFormat(undefined, { timeStyle: 'medium' }).format(new Date(sample.timestamp * 1000));
+    tooltip.textContent = [
+        `${time} \u2013 ${healthLabels[sample.status] || sample.status}`,
+        ...healthIssueTexts(sample.issues)
+    ].join('\n');
+    // At the left first, so its width isn't squeezed by the edge when measured.
+    tooltip.style.left = '0px';
+    tooltip.style.left = `${Math.max(0, Math.min(canvas.clientWidth - tooltip.offsetWidth, x - (tooltip.offsetWidth / 2)))}px`;
+    tooltip.style.top = `${healthRowArea.y + 14}px`;
+}
+
+function hideHealthTooltip() {
+    const tooltip = document.getElementById('health-tooltip');
+    if (tooltip) {
+        tooltip.hidden = true;
+    }
 }
 
 function drawRelayMetricsChart(samples) {
@@ -411,6 +462,7 @@ function drawRelayMetricsChart(samples) {
         context.textBaseline = 'alphabetic';
         context.textAlign = 'start';
     };
+    healthRowArea = { left, width: chartWidth, y: healthRowTop + 24, start: windowStart, seconds: windowSeconds };
     drawIconRow('Overall stream health', healthRowTop, relayHealthSamples,
         (sample) => healthSymbols[sample.status] || 'ℹ️');
     const thermal = latestThermalPressure();
@@ -2327,6 +2379,10 @@ window.addEventListener('message', (event) => {
 socket.on('state_updated', renderState);
 socket.on('scoresheet_updated', renderScoresheet);
 
+['pointermove', 'pointerdown'].forEach((type) => {
+    document.getElementById('relay-metrics-chart').addEventListener(type, showHealthTooltip);
+});
+document.getElementById('relay-metrics-chart').addEventListener('pointerleave', hideHealthTooltip);
 window.addEventListener('resize', () => drawRelayMetricsChart(relayMetricSamples));
 initializePreviewPlayer();
 initializeRelayMetricsWindow();
