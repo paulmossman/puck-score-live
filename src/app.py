@@ -237,7 +237,8 @@ relay_ffmpeg_process = None
 relay_metrics_session_id = None
 process_lock = threading.Lock()
 relay_metrics_lock = threading.Lock()
-metrics_database_initialized = False
+# The database file (device, inode) that has had its tables created.
+metrics_database_initialized = None
 metrics_database_lock = threading.Lock()
 publish_start_generation = 0
 ffmpeg_ready = False
@@ -658,10 +659,19 @@ def parse_ffmpeg_progress_value(progress, key):
     except (ValueError, IndexError):
         return None
 
+def metrics_database_file():
+    try:
+        status = os.stat(metrics_database_path)
+    except OSError:
+        return None
+    return status.st_dev, status.st_ino
+
 def initialize_metrics_database():
     global metrics_database_initialized
     with metrics_database_lock:
-        if metrics_database_initialized:
+        # Again if the file has gone or been replaced: the run's data
+        # directory may be deleted while the app is running.
+        if metrics_database_initialized and metrics_database_initialized == metrics_database_file():
             return
         ensure_session_data_dir()
         with sqlite3.connect(metrics_database_path, timeout=5) as connection:
@@ -754,7 +764,7 @@ def initialize_metrics_database():
                     error TEXT
                 )
             ''')
-        metrics_database_initialized = True
+        metrics_database_initialized = metrics_database_file()
 
 def store_relay_metric(session_id, progress, previous_sample):
     now = time.time()

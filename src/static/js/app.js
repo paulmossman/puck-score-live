@@ -674,7 +674,12 @@ async function loadRelayMetrics() {
     try {
         const query = new URLSearchParams({ minutes: String(relayMetricsWindowMinutes) });
         const response = await fetch(`/api/stream/metrics?${query.toString()}`, { cache: 'no-store' });
+        const errorLine = document.getElementById('relay-metrics-error');
+        errorLine.classList.toggle('is-hidden', response.ok);
         if (!response.ok) {
+            // Say so, rather than leaving the chart out as if there were no data.
+            const { error } = await response.json().catch(() => ({}));
+            errorLine.textContent = `Metrics chart unavailable: ${error || `HTTP ${response.status}`}`;
             return;
         }
         const data = await response.json();
