@@ -1338,7 +1338,7 @@ function renderRecording(state) {
     let text;
     let warning = false;
     if (recording.recording) {
-        text = `Recording ${details}`;
+        text = `${details}`;
     } else if (state.record_incoming && recording.error) {
         text = `Stopped: ${recording.error}`;
         warning = true;

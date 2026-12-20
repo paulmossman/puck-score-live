@@ -144,7 +144,7 @@ state = {
     'auto_zoom_active': phase_auto_zoom(initial_phase_name),
     # Whether to record the incoming stream (the UI checkbox), from
     # record_incoming in the config. Records whenever there's a stream.
-    'record_incoming': config.get('record_incoming', False) is True,
+    'record_incoming': config.get('record_incoming', True) is True,
     'incoming_audio_db': None,
     'incoming_audio_label': 'Waiting for stream',
     'incoming_audio_active': False,
@@ -311,7 +311,6 @@ session_data_dir = os.getenv('APP_SESSION_DATA_DIR') or os.path.join(
 google_token_path = os.path.join(repo_dir, 'data', 'youtube-oauth-token.json')
 runtime_youtube_destination_path = os.path.join(session_data_dir, 'youtube-active-destination.json')
 metrics_database_path = os.path.join(session_data_dir, 'stream-metrics.sqlite3')
-recordings_dir = os.path.join(session_data_dir, 'recordings')
 game_events_csv_path = os.path.join(session_data_dir, 'game-events.csv')
 cpu_metrics_interval_seconds = 10
 # Thermal pressure is read less often than the CPU: it changes slowly. The
@@ -2624,7 +2623,7 @@ def recording_changed(recording):
     socketio.emit('state_updated', current_state_payload())
 
 incoming_recorder = IncomingRecorder(
-    recordings_dir,
+    session_data_dir,
     log=lambda message: print(message, flush=True),
     on_started=recording_changed,
     on_updated=recording_start_refined,

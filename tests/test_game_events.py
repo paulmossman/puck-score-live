@@ -100,7 +100,7 @@ class EventLogTests(unittest.TestCase):
     def test_logs_to_database_and_csv(self):
         self.log.start(base)
         self.now = 1065.0
-        self.log.observe(replace(base, scores={'left': 0, 'right': 1}), 'goal', 'recordings/a.mov')
+        self.log.observe(replace(base, scores={'left': 0, 'right': 1}), 'goal', 'a.mov')
         rows = self.wait_for_rows(lambda rows: len(rows) == 2)
         self.assertEqual(tuple(rows[0]), csv_columns)
         self.assertEqual(rows[0]['Event'], 'App started')
@@ -110,7 +110,7 @@ class EventLogTests(unittest.TestCase):
         self.assertEqual(goal['Video Time'], '')
         self.assertEqual(self.execute('SELECT timestamp, event, side FROM game_events WHERE id = 2'), [(1065.0, 'Goal', 'right')])
         # The recording's start becomes known only after the event.
-        self.execute("INSERT INTO recordings VALUES ('recordings/a.mov', 1000)")
+        self.execute("INSERT INTO recordings VALUES ('a.mov', 1000)")
         self.log.refresh()
         self.wait_for_rows(lambda rows: rows[1]['Video Time'] == '0:01:05')
 

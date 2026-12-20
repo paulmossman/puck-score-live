@@ -1248,9 +1248,14 @@
             flex: 1 1 auto;
         }
 
-        .auto-zoom-controls,
-        .record-controls {
+        .auto-zoom-controls {
             grid-column: 1 / -1;
+        }
+
+        /* So a long status is cut short rather than widening the panel. */
+        .record-controls,
+        .record-controls .option-row {
+            min-width: 0;
         }
 
         .auto-zoom-row {
@@ -1545,15 +1550,6 @@
                             <span id="auto-zoom-status" class="auto-zoom-status"></span>
                         </div>
                     </div>
-                    <div class="field-block record-controls">
-                        <div class="field-label">Record Incoming</div>
-                        <div class="option-row auto-zoom-row">
-                            <label class="option-main" for="record-incoming" title="Record the incoming stream, as the phone sends it (no overlay), to a .mov file in this run's data directory. Starts a new file whenever the stream starts.">
-                                <input type="checkbox" id="record-incoming">
-                            </label>
-                            <span id="record-status" class="auto-zoom-status"></span>
-                        </div>
-                    </div>
                     </div>
                     <div class="celebrate-options">
                         <label class="celebrate-position" title="Where the goal caption is shown">
@@ -1708,6 +1704,15 @@
                     <div class="speedtest">
                         <button type="button" id="speedtest-button" class="advanced-button">Upload Speed Test</button>
                         <div id="speedtest-result" class="speedtest-result" aria-live="polite"></div>
+                    </div>
+                    <div class="field-block record-controls">
+                        <div class="field-label">Record Incoming</div>
+                        <div class="option-row auto-zoom-row">
+                            <label class="option-main" for="record-incoming" title="Record the incoming stream, as the phone sends it (no overlay), to a .mov file in this run's data directory. Starts a new file whenever the stream starts.">
+                                <input type="checkbox" id="record-incoming">
+                            </label>
+                            <span id="record-status" class="auto-zoom-status"></span>
+                        </div>
                     </div>
                 </section>
             </div>

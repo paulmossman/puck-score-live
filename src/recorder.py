@@ -27,8 +27,8 @@ restart_interval_seconds = 5
 
 
 def recording_file_name(start_time, extension='.mov'):
-    # incoming-2026-12-13-190503.mov, local time.
-    return f"incoming-{datetime.fromtimestamp(start_time).strftime('%Y-%m-%d-%H%M%S')}{extension}"
+    # e.g. 2026-12-13-190503.mov, local time.
+    return f"{datetime.fromtimestamp(start_time).strftime('%Y-%m-%d-%H%M%S')}{extension}"
 
 
 def unused_path(directory, name):

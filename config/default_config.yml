@@ -13,12 +13,12 @@ goal_auto_show: true
 goal_overlay_seconds: 10
 
 # Record the incoming stream, as the phone sends it (no overlay), whenever there
-# is one: true starts the UI's Record Incoming checkbox checked. The video and
-# audio are copied, not re-encoded, to a QuickTime .mov in this run's data
-# directory (recordings/), a new file each time the stream starts. The file
+# is one. On by default; false starts the UI's Record Incoming checkbox
+# unchecked. The video and audio are copied, not re-encoded, to a QuickTime .mov
+# in this run's data directory, a new file each time the stream starts. The file
 # stays playable if the app or FFmpeg crashes. About 1.9 GB an hour at PRISM's
 # default 4000 kbps.
-record_incoming: false
+record_incoming: true
 
 # Seconds (decimals allowed) from stopping the clock to muting, with Mute on Stop.
 mute_on_stop_delay_sec: 0
