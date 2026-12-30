@@ -4,6 +4,8 @@ A free (open-source) platform for layering hockey game score, time, penalties, e
 
 Fairly stable, but a steep learing curve. It runs on macOS (Homebrew), and probably even Linux, and in theory Windows.
 
+AI contribution [level 7](https://www.visidata.org/blog/2026/ai/#level-7%3A-human-specced%2C-bots-coded).
+
 ## Demo (old)
 
 Demo of the console doing a simulated game livestream: https://www.youtube.com/watch?v=jjHv_qa3Pkk. It's very outdated. The YouTube livestream that the demo produced (with much audio muted): https://www.youtube.com/live/Agm8VVVv4U4
