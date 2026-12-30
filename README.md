@@ -2,7 +2,7 @@
 
 A free (open-source) platform for layering hockey game score, time, penalties, etc onto an RTMP livestream to YouTube.
 
-Fairly stable, but a steep learing curve. It runs on macOS (Homebrew), and maybe even Linux. But there's a bash script, which won't work seamlessly on Windows.
+Fairly stable, but a steep learing curve. It runs on macOS (Homebrew), and probably even Linux, and in theory Windows.
 
 ## Demo (old)
 
